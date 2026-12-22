@@ -1,5 +1,5 @@
 // Turns raw engine output into per-move classifications (Best, Mistake, Blunder...).
-import { Chess, turnOf, other, hangingPieces, legalMoveCount, VAL } from './chessutil.js';
+import { Chess, turnOf, other, hangingPieces, legalMoveCount, nullMove, VAL } from './chessutil.js';
 
 const BOOK_SVG =
   '<svg viewBox="0 0 24 24" width="62%" height="62%" fill="currentColor" aria-hidden="true"><path d="M4 4.5C4 3.7 4.7 3 5.5 3H11v16H5.5c-.5 0-1 .2-1.5.5V4.5zm16 0c0-.8-.7-1.5-1.5-1.5H13v16h5.5c.5 0 1 .2 1.5.5V4.5zM4 21h7v-1H5.5C4.7 20 4 20.4 4 21zm9 0h7c0-.6-.7-1-1.5-1H13v1z"/></svg>';
@@ -158,6 +158,7 @@ export function evaluateMove({ fenBefore, move, resBefore, resAfter, prev, book 
     cls,
     sac,
     bestPv: bestLine ? bestLine.pv : [],
+    secondPv: resBefore.lines[1] ? resBefore.lines[1].pv : [],
     replyPv: resAfter && resAfter.lines[0] ? resAfter.lines[0].pv : [],
     depth: bestLine ? bestLine.depth : 0,
   };
@@ -174,6 +175,23 @@ function findSacrifice(fenAfter, move) {
     if (net >= 2) return { ...h, net };
   }
   return null;
+}
+
+/**
+ * Arrows for what the opponent could do to `color` right now: capture something loose, or mate.
+ * Returns [{ from, to }]
+ */
+export function threatsAgainst(fen, color) {
+  const c = turnOf(fen) === color ? nullMove(fen) : new Chess(fen);
+  if (!c) return [];
+  const moves = c.moves({ verbose: true });
+  const mate = moves.find((m) => m.san.endsWith('#'));
+  const arrows = mate ? [{ from: mate.from, to: mate.to }] : [];
+  for (const h of hangingPieces(fen, color).slice(0, 3)) {
+    const taker = moves.filter((m) => m.to === h.sq).sort((a, b) => (VAL[a.piece] || 99) - (VAL[b.piece] || 99))[0];
+    if (taker && !(mate && taker.from === mate.from && taker.to === mate.to)) arrows.push({ from: taker.from, to: taker.to });
+  }
+  return arrows;
 }
 
 export function gameAccuracy(records, color) {

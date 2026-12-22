@@ -1,21 +1,41 @@
 // Thin promise-based wrapper around the Stockfish WASM web worker (UCI protocol).
 
-const FULL_ENGINE = '/engine/stockfish-17.1-8e4d048.js';          // strong, multi-threaded (needs cross-origin isolation)
-const LITE_ENGINE = '/engine/stockfish-17.1-lite-single-03e3232.js'; // small fallback, single-threaded
+// Paths are relative so the app also works from a sub-folder (e.g. GitHub Pages).
+const FULL_ENGINE = {
+  // strong, multi-threaded (needs cross-origin isolation); used on computers
+  js: 'engine/stockfish-17.1-8e4d048.js',
+  wasm: [0, 1, 2, 3, 4, 5].map((i) => `engine/stockfish-17.1-8e4d048-part-${i}.wasm`),
+};
+const PHONE_ENGINE = {
+  // small multi-threaded build: the full one is ~80 MB, too heavy for phones
+  js: 'engine/stockfish-17.1-lite-51f59da.js',
+  wasm: ['engine/stockfish-17.1-lite-51f59da.wasm'],
+};
+const FALLBACK_ENGINE = {
+  // small single-threaded build for browsers without cross-origin isolation
+  js: 'engine/stockfish-17.1-lite-single-03e3232.js',
+  wasm: ['engine/stockfish-17.1-lite-single-03e3232.wasm'],
+};
+
+// iPads report themselves as Macs, hence the touch check
+const isPhone = () => /Android|iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 
 export class Engine {
   constructor() {
     this.worker = null;
     this.listeners = new Set();
-    this.queue = Promise.resolve();
+    // jobs asked for while the engine is still loading wait for it
+    this.queue = new Promise((resolve) => (this._start = resolve));
     this.current = null;
     this.name = '';
   }
 
   async init() {
     const canThread = typeof SharedArrayBuffer !== 'undefined' && self.crossOriginIsolated;
-    const path = canThread ? FULL_ENGINE : LITE_ENGINE;
-    this.worker = new Worker(path);
+    const phone = isPhone();
+    const build = !canThread ? FALLBACK_ENGINE : phone ? PHONE_ENGINE : FULL_ENGINE;
+    this.files = [build.js, ...build.wasm];
+    this.worker = new Worker(build.js);
     this.worker.onmessage = (e) => {
       const line = typeof e.data === 'string' ? e.data : String(e.data);
       for (const fn of this.listeners) fn(line);
@@ -26,15 +46,16 @@ export class Engine {
       if (l.startsWith('id name')) this.name = l.slice(8);
     });
     if (canThread) {
-      const threads = Math.max(1, Math.min((navigator.hardwareConcurrency || 2) - 1, 8));
+      const threads = Math.max(1, Math.min((navigator.hardwareConcurrency || 2) - 1, phone ? 4 : 8));
       this.send(`setoption name Threads value ${threads}`);
-      this.send('setoption name Hash value 128');
+      this.send(`setoption name Hash value ${phone ? 32 : 128}`);
       this.threads = threads;
     } else {
       this.send('setoption name Hash value 32');
       this.threads = 1;
     }
     await this.ready();
+    this._start();
     return this;
   }
 
@@ -64,7 +85,8 @@ export class Engine {
    * Analyse a position. Jobs are serialised; each returns
    * { lines: [{ multipv, depth, cp, mate, pv: [uci...] }], bestmove }
    * Scores are from the point of view of the side to move.
-   * opts: { depth, movetime, multipv, onInfo(lines) }
+   * opts: { depth, movetime, multipv, onInfo(lines), options }
+   * options: UCI options for this search only (the strength limiter); reset by the next search.
    */
   analyse(fen, opts = {}) {
     const job = this.queue.then(() => this._run(fen, opts));
@@ -72,12 +94,16 @@ export class Engine {
     return job;
   }
 
+  newGame() {
+    this.queue = this.queue.then(() => this.send('ucinewgame'));
+  }
+
   /** Stop the current search if it carries `tag` (its promise still resolves with what it found). */
   stop(tag) {
     if (this.current && (tag === undefined || this.currentTag === tag)) this.send('stop');
   }
 
-  _run(fen, { depth = 16, movetime, multipv = 1, onInfo, cancelled, tag } = {}) {
+  _run(fen, { depth = 16, movetime, multipv = 1, onInfo, cancelled, tag, options } = {}) {
     if (cancelled && cancelled()) return Promise.resolve({ lines: [], bestmove: null, cancelled: true });
     return new Promise((resolve) => {
       const lines = [];
@@ -98,6 +124,12 @@ export class Engine {
       this.listeners.add(fn);
       this.current = fn;
       this.currentTag = tag;
+      const limited = !!options?.UCI_LimitStrength;
+      if (limited || this.limited) {
+        this.send(`setoption name UCI_LimitStrength value ${limited}`);
+        if (limited) this.send(`setoption name UCI_Elo value ${options.UCI_Elo}`);
+        this.limited = limited;
+      }
       this.send(`setoption name MultiPV value ${multipv}`);
       this.send(`position fen ${fen}`);
       this.send(movetime ? `go movetime ${movetime}` : `go depth ${depth}`);

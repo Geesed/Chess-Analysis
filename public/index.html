@@ -5,13 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Game Review</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>♞</text></svg>" />
-  <link rel="stylesheet" href="/css/style.css" />
+  <link rel="stylesheet" href="css/style.css" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="icons/icon-192.png" />
+  <meta name="theme-color" content="#1f1e1b" />
 </head>
 <body>
   <header class="topbar">
     <div class="brand">♞ Game Review</div>
     <div class="top-actions">
-      <label class="ctl">Depth
+      <label class="ctl review-only">Depth
         <select id="depth">
           <option value="12">12 · fast</option>
           <option value="16">16 · normal</option>
@@ -42,8 +45,9 @@
           <option value="purple">Purple</option>
         </select>
       </label>
-      <label class="ctl"><input type="checkbox" id="show-lines" /> Engine lines</label>
-      <button class="btn primary" data-open-import>Load game</button>
+      <label class="ctl review-only"><input type="checkbox" id="show-lines" /> Engine lines</label>
+      <button class="btn" data-open-import>Load game</button>
+      <button class="btn primary" data-open-play>Play</button>
     </div>
   </header>
 
@@ -51,8 +55,8 @@
     <div class="empty-card">
       <h1>Free game review</h1>
       <p>Stockfish 17.1 runs entirely in your browser. Every move gets classified — Brilliant, Best, Mistake, Blunder… — with a plain-English explanation of <em>why</em>.</p>
-      <button class="btn primary big" data-open-import>Load a game</button>
-      <p class="muted small">Paste a PGN, or pull your recent games from chess.com or lichess by username.</p>
+      <div class="empty-btns"><button class="btn primary big" data-open-import>Load a game</button><button class="btn big" data-open-play>Play the coach</button></div>
+      <p class="muted small">Paste a PGN, or pull your recent games from chess.com or lichess by username. Or play a bot at any level from 250 to 3200, with a coach talking you through it.</p>
     </div>
   </main>
 
@@ -66,16 +70,16 @@
       <div class="player" id="player-bottom"></div>
       <div class="controls">
         <button class="btn icon" id="first" title="Start (↑)">⏮</button>
-        <button class="btn icon" id="key-prev" title="Previous key moment">⟪</button>
+        <button class="btn icon review-only" id="key-prev" title="Previous key moment">⟪</button>
         <button class="btn icon" id="prev" title="Back (←)">◀</button>
         <button class="btn icon" id="next" title="Forward (→)">▶</button>
-        <button class="btn icon" id="key-next" title="Next key moment (mistakes, brilliancies)">⟫</button>
+        <button class="btn icon review-only" id="key-next" title="Next key moment (mistakes, brilliancies)">⟫</button>
         <button class="btn icon" id="last" title="End (↓)">⏭</button>
         <button class="btn icon" id="flip" title="Flip board (F)">⇅</button>
       </div>
-      <svg id="graph" preserveAspectRatio="none"></svg>
-      <div class="progress"><div id="progress"></div></div>
-      <div class="muted small" id="progress-text"></div>
+      <svg id="graph" class="review-only" preserveAspectRatio="none"></svg>
+      <div class="progress review-only"><div id="progress"></div></div>
+      <div class="muted small review-only" id="progress-text"></div>
     </section>
 
     <section class="side-col">
@@ -87,7 +91,7 @@
       </div>
       <div id="lines" class="lines"></div>
       <div class="card"><div id="moves" class="moves"></div></div>
-      <div id="summary" class="card summary"></div>
+      <div id="summary" class="card summary review-only"></div>
       <div class="muted small" id="to-move"></div>
     </section>
   </main>
@@ -100,6 +104,7 @@
         <button class="tab active" data-tab="chesscom">Chess.com</button>
         <button class="tab" data-tab="lichess">Lichess</button>
         <button class="tab" data-tab="pgn">PGN / FEN</button>
+        <button class="tab" data-tab="mine">Played here</button>
       </div>
       <button class="btn icon" id="close-import" title="Close">✕</button>
     </div>
@@ -113,9 +118,35 @@
       <textarea id="pgn-input" rows="10" placeholder="Paste a PGN (e.g. from chess.com → Share → PGN), or a FEN"></textarea>
       <div class="row end"><button class="btn primary" id="pgn-load">Analyse</button></div>
     </div>
+    <div class="tab-panel" data-tab="mine" hidden></div>
     <div id="games-list" class="games-list"></div>
   </dialog>
 
-  <script type="module" src="/js/app.js"></script>
+  <dialog id="play-dialog">
+    <div class="dlg-head">
+      <b class="dlg-title">Play the bot</b>
+      <button class="btn icon" id="close-play" title="Close">✕</button>
+    </div>
+    <form id="play-form">
+      <button type="button" class="btn wide" id="play-resume" hidden></button>
+      <fieldset><legend>Opponent</legend><div id="coach-pick" class="coach-pick"></div></fieldset>
+      <label class="field"><span>Rating <b id="elo-out"></b></span>
+        <input type="range" name="elo" min="250" max="3200" step="50" /></label>
+      <div class="two">
+        <label class="field"><span>You play</span>
+          <select name="color"><option value="w">White</option><option value="b">Black</option><option value="random">Random</option></select></label>
+        <label class="field"><span>Clock</span>
+          <select name="tc"><option value="">No clock</option><option value="180+2">3 min + 2 s</option><option value="300+0">5 min</option><option value="600+0">10 min</option><option value="900+10">15 min + 10 s</option><option value="1800+0">30 min</option></select></label>
+      </div>
+      <fieldset><legend>Help</legend>
+        <label class="opt"><input type="radio" name="help" value="1" /><span>Coach me during the game<br><span class="muted small">Live comments, hints and takebacks</span></span></label>
+        <label class="opt"><input type="radio" name="help" value="0" /><span>Just play, review afterwards<br><span class="muted small">No help until the game is over, then a full analysis</span></span></label>
+        <div id="aid-pick" class="aid-pick"></div>
+      </fieldset>
+      <div class="row end"><button class="btn primary">Start game</button></div>
+    </form>
+  </dialog>
+
+  <script type="module" src="js/app.js"></script>
 </body>
 </html>

@@ -14,9 +14,10 @@ const markColor = (e) => (e.shiftKey ? 'green' : e.ctrlKey || e.metaKey ? 'blue'
 const GLYPH = { k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟' };
 
 export class Board {
-  constructor(el, { onMove } = {}) {
+  constructor(el, { onMove, canMove } = {}) {
     this.el = el;
     this.onMove = onMove;
+    this.canMove = canMove || (() => true); // (color) => may pieces of this colour be moved now?
     this.orientation = 'w';
     this.fen = new Chess().fen();
     this.selected = null;
@@ -57,16 +58,24 @@ export class Board {
 
   flip() {
     this.orientation = this.orientation === 'w' ? 'b' : 'w';
+    this._closePromotion();
     this.render();
   }
 
-  /** opts: { lastMove: {from,to}, arrows: [{from,to,color}], badge: {sq, sym, color} } */
+  /** opts: { lastMove: {from,to}, arrows: [{from,to,color}], badge: {sq, sym, color}, hint: square } */
   set(fen, opts = {}) {
-    if (fen !== this.fen) this.clearMarks(false);
+    const moved = fen !== this.fen;
+    if (moved) this.clearMarks(false);
     this.fen = fen;
     this.opts = opts;
-    this.selected = null;
-    this.render();
+    if (moved) {
+      this.selected = null;
+      this.drag = null;
+      this._closePromotion();
+    }
+    // same position, new arrows: don't redraw the piece out of the player's hand
+    if (this.drag) this._drawArrows();
+    else this.render();
   }
 
   render() {
@@ -91,6 +100,7 @@ export class Board {
       let cls = 'sq ' + (light ? 'light' : 'dark');
       if (lastMove && (lastMove.from === name || lastMove.to === name)) cls += ' last';
       if (this.selected === name) cls += ' sel';
+      if (this.opts.hint === name) cls += ' hint';
       if (kingInCheck === name) cls += ' check';
       cell.className = cls;
       const p = chess.get(name);
@@ -99,7 +109,7 @@ export class Board {
         html +=
           this.pieceSet === 'glyph'
             ? `<span class="pc ${p.color === 'w' ? 'white' : 'black'}">${GLYPH[p.type]}&#xFE0E;</span>`
-            : `<img class="pc img" draggable="false" alt="" src="/pieces/${this.pieceSet}/${p.color}${p.type.toUpperCase()}.svg">`;
+            : `<img class="pc img" draggable="false" alt="" src="pieces/${this.pieceSet}/${p.color}${p.type.toUpperCase()}.svg">`;
       }
       const mark = this.marks.squares.get(name);
       if (mark) html += `<span class="mark" style="background:${MARK[mark].sq}"></span>`;
@@ -152,6 +162,7 @@ export class Board {
       return;
     }
     if (e.button !== 0) return;
+    this._closePromotion();
     this.clearMarks();
     const chess = new Chess(this.fen);
     const p = chess.get(sq);
@@ -162,7 +173,7 @@ export class Board {
         return;
       }
     }
-    if (p && p.color === chess.turn()) {
+    if (p && p.color === chess.turn() && this.canMove(p.color)) {
       this.selected = sq;
       this.render();
       // start drag
@@ -203,6 +214,7 @@ export class Board {
     this.drag = null;
     drag.el.style.transform = '';
     drag.el.classList.remove('dragging');
+    this.render();
     const target = document.elementsFromPoint(e.clientX, e.clientY).find((n) => n.classList && n.classList.contains('sq'));
     if (!target || target.dataset.sq === drag.from) return;
     const chess = new Chess(this.fen);
@@ -212,7 +224,37 @@ export class Board {
 
   _emit(from, to, legal) {
     this.selected = null;
-    const promotion = legal.promotion ? 'q' : undefined; // auto-queen
-    this.onMove && this.onMove({ from, to, promotion });
+    if (legal.promotion) return this._askPromotion(from, to, legal.color);
+    this.onMove && this.onMove({ from, to });
+  }
+
+  _closePromotion() {
+    this.promo?.remove();
+    this.promo = null;
+  }
+
+  /** Let the player pick a piece, next to the promotion square. */
+  _askPromotion(from, to, color) {
+    this.render();
+    this._closePromotion();
+    const [x, y] = this._center(to);
+    const el = (this.promo = document.createElement('div'));
+    el.className = 'promo';
+    el.style.left = `${(x - 0.5) * 12.5}%`;
+    el.style[y < 4 ? 'top' : 'bottom'] = '0';
+    for (const t of ['q', 'n', 'r', 'b']) {
+      const b = document.createElement('button');
+      b.title = { q: 'Queen', n: 'Knight', r: 'Rook', b: 'Bishop' }[t];
+      b.innerHTML =
+        this.pieceSet === 'glyph'
+          ? `<span class="pc ${color === 'w' ? 'white' : 'black'}">${GLYPH[t]}&#xFE0E;</span>`
+          : `<img class="pc img" alt="${b.title}" src="pieces/${this.pieceSet}/${color}${t.toUpperCase()}.svg">`;
+      b.addEventListener('click', () => {
+        this._closePromotion();
+        this.onMove && this.onMove({ from, to, promotion: t });
+      });
+      el.append(b);
+    }
+    this.el.append(el);
   }
 }

@@ -1,10 +1,13 @@
 import { Engine } from './engine.js';
 import { Board } from './board.js';
-import { Chess, pvMoves, formatLine, colorName, other, nullMove } from './chessutil.js';
+import { Chess, pvMoves, formatLine, colorName, other, nullMove, legalMoveCount } from './chessutil.js';
 import {
   CLASSES, CLASS_ORDER, BAD, evaluateMove, terminalResult, positionEval, winPct, formatEval, gameAccuracy,
 } from './analyzer.js';
-import { explainMove } from './explain.js';
+import { explainMove, THEMES } from './explain.js';
+import { Play, COACHES, AIDS, DEFAULT_AIDS, levelName, finishedGames, unfinishedGame } from './play.js';
+import { planFor } from './position.js';
+import { setupOffline, saveForOffline } from './pwa.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
@@ -22,6 +25,7 @@ const state = {
   showLines: localStorage.getItem('showLines') !== '0',
   cache: new Map(),    // fen -> engine result
   live: null,          // { fen, lines }
+  pov: null,           // the user's colour, when we know it: explanations then say "you"
   book: {},            // epd -> [eco, name, named?]
 };
 
@@ -54,7 +58,14 @@ function openingName() {
 }
 
 const engine = new Engine();
-const board = new Board($('#board'), { onMove: userMove });
+const play = new Play({
+  state, engine, getResult, computeRecord, enrich, showLive, renderPosition, renderMoveList,
+  renderLive: () => (renderLines(), renderEvalBar()),
+  renderClocks: renderHeader,
+  review: reviewPlayed,
+  openSetup: () => openSetup(),
+});
+const board = new Board($('#board'), { onMove: userMove, canMove: (color) => play.canMove(color) });
 
 // ------------------------------------------------------------------ engine
 
@@ -66,7 +77,8 @@ async function getResult(fen, { depth = state.depth, multipv = 2, tag, cancelled
   const res = await engine.analyse(fen, { depth, multipv, tag, cancelled, onInfo });
   if (res.cancelled) return null;
   res.depth = res.lines.length ? Math.min(...res.lines.map((l) => l.depth)) : 0;
-  res.multipv = res.lines.length;
+  // with fewer legal moves than lines asked for, a full search still counts as complete
+  res.multipv = res.lines.length === legalMoveCount(fen) ? 500 : res.lines.length;
   if (!hit || res.depth >= hit.depth) state.cache.set(fen, res);
   return res;
 }
@@ -111,6 +123,7 @@ function parseClocks(chess, moves, headers) {
 function clockAt(p) {
   const g = state.game;
   if (!g || !g.clocks) return null;
+  if (play.on && p === g.moves.length) return play.clock();
   const base = g.tc ? g.tc.base : null;
   const left = { w: base, b: base };
   for (let i = 0; i < p; i++) if (g.clocks[i] != null) left[g.moves[i].color] = g.clocks[i];
@@ -143,26 +156,51 @@ function fmtSpent(sec) {
 }
 
 function setGame(game, orientation) {
+  play.leave();
+  resetGame(game, orientation);
+  analyseGame();
+}
+
+/** Show a game that is being played now: like setGame, but nothing gets analysed unless the coach asks. */
+function showLive(game, orientation) {
+  resetGame(game, orientation);
+  state.ply = game.moves.length;
+  state.analysing = false;
+}
+
+/** From a finished game against the bot to its full review. */
+function reviewPlayed() {
+  play.leave();
+  state.gameToken++;
+  state.results = [];
+  state.records = [];
+  goto(0);
+  analyseGame();
+}
+
+function resetGame(game, orientation) {
   state.gameToken++;
   engine.stop();
   state.game = game;
+  state.pov = orientation || null;
+  state.live = null;
   state.results = [];
   state.records = [];
   state.variation = null;
   state.ply = 0;
   board.orientation = orientation || 'w';
   $('#import-dialog').close();
+  $('#play-dialog').close();
   $('#empty').hidden = true;
   $('#review').hidden = false;
   renderAll();
-  analyseGame();
 }
 
 async function analyseGame() {
   const token = state.gameToken;
   const { fens, moves } = state.game;
   state.analysing = true;
-  engine.send('ucinewgame');
+  engine.newGame();
   const t0 = performance.now();
   for (let i = 0; i < fens.length; i++) {
     const res = await getResult(fens[i], { depth: state.depth, multipv: 2, cancelled: () => token !== state.gameToken });
@@ -201,12 +239,12 @@ function current() {
   if (v) {
     const move = v.moves[v.idx - 1];
     const fenBefore = v.idx === 1 ? state.game.fens[v.base] : v.moves[v.idx - 2].after;
-    return { fen: move.after, fenBefore, move, rec: v.records[v.idx - 1], prev: v.idx === 1 ? state.records[v.base - 1] : v.records[v.idx - 2], inVar: true };
+    return { fen: move.after, fenBefore, prevMove: v.idx === 1 ? state.game.moves[v.base - 1] : v.moves[v.idx - 2], move, rec: v.records[v.idx - 1], prev: v.idx === 1 ? state.records[v.base - 1] : v.records[v.idx - 2], inVar: true };
   }
   const p = state.ply;
   if (!state.game) return { fen: new Chess().fen() };
   if (p === 0) return { fen: state.game.fens[0] };
-  return { fen: state.game.fens[p], fenBefore: state.game.fens[p - 1], move: state.game.moves[p - 1], rec: state.records[p - 1], prev: state.records[p - 2] };
+  return { fen: state.game.fens[p], fenBefore: state.game.fens[p - 1], prevMove: state.game.moves[p - 2], move: state.game.moves[p - 1], rec: state.records[p - 1], prev: state.records[p - 2] };
 }
 
 function goto(ply) {
@@ -239,6 +277,7 @@ function nextKeyMoment(dir = 1) {
 }
 
 function userMove({ from, to, promotion }) {
+  if (play.on) return play.userMove({ from, to, promotion });
   const cur = current();
   const c = new Chess(cur.fen);
   let m;
@@ -312,6 +351,7 @@ async function ensureVarRecord() {
 async function runLive() {
   const token = ++state.liveToken;
   engine.stop('live');
+  if (play.on) return renderLines(); // the coach runs its own analysis
   const cur = current();
   if (!state.showLines || state.analysing || !state.game) {
     renderLines();
@@ -348,6 +388,7 @@ function cleanHeaders(h = {}) {
 }
 
 function renderAll() {
+  document.body.classList.toggle('playing', play.on);
   renderHeader();
   renderPosition();
   renderMoveList();
@@ -389,7 +430,7 @@ function capturedHtml(mat, color) {
       html +=
         board.pieceSet === 'glyph'
           ? `<span class="cap-glyph ${enemy === 'w' ? 'white' : 'black'}">${GLYPHS[t]}&#xFE0E;</span>`
-          : `<img class="cap-img" alt="" src="/pieces/${board.pieceSet}/${enemy}${t.toUpperCase()}.svg">`;
+          : `<img class="cap-img" alt="" src="pieces/${board.pieceSet}/${enemy}${t.toUpperCase()}.svg">`;
     }
     html += '</span>';
   }
@@ -423,8 +464,8 @@ function renderHeader() {
 
 function renderPosition() {
   const cur = current();
-  const opts = { arrows: [] };
-  if (cur.move) {
+  const opts = play.atLive ? play.boardOpts() : { arrows: [] };
+  if (cur.move && !play.atLive) {
     opts.lastMove = { from: cur.move.from, to: cur.move.to };
     if (cur.rec) {
       const c = CLASSES[cur.rec.cls];
@@ -459,7 +500,10 @@ function currentEval() {
 }
 
 function renderEvalBar() {
-  const ev = currentEval();
+  $('#evalbar').classList.toggle('off', play.on && !play.aids.evalbar);
+  // while the bot's move is still being looked at, keep showing the last known evaluation
+  const ev = currentEval() || (play.on ? state.lastEval : null);
+  state.lastEval = ev;
   const wp = ev ? winPct(ev) : 50;
   const fill = $('#evalbar .white');
   const flipped = board.orientation === 'b';
@@ -476,26 +520,36 @@ function badgeHtml(cls, small) {
   return `<span class="cbadge${small ? ' small' : ''}" style="background:${c.color}" title="${c.label}">${c.sym}</span>`;
 }
 
+/** What would the side to move play in this position? { fen, pv, mate } */
+async function idea(chess, depth, cancelled) {
+  if (!chess || chess.isGameOver()) return null;
+  const fen = chess.fen();
+  const line = (await engine.analyse(fen, { depth, multipv: 1, tag: 'idea', cancelled })).lines[0];
+  return line ? { fen, pv: line.pv, mate: line.mate } : null;
+}
+
 /**
- * What does the opponent's best reply threaten? Ask the engine what they'd play if
- * you passed. Catches threats that a one-move capture check misses (e.g. setting up a fork).
+ * Two "what if someone passed" searches that make explanations concrete:
+ * - prevented: what the opponent would have done had the mover passed, i.e. what the move stops
+ * - threat (bad moves only): what the opponent's best reply threatens next
  */
-async function computeThreat(rec, fen) {
-  rec.threatChecked = true;
-  const reply = rec.replyPv[0] && pvMoves(fen, [rec.replyPv[0]])[0];
-  const nm = reply && nullMove(reply.after);
-  if (!nm) return;
-  const res = await engine.analyse(nm.fen(), { depth: 14, multipv: 1 });
-  const line = res.lines[0];
-  if (!line) return;
-  rec.threat = { fen: nm.fen(), pv: line.pv, mate: line.mate };
-  if (current().rec === rec) renderExplanation();
+async function enrich(rec, fenBefore, move, cancelled) {
+  rec.enriched = true;
+  const reply = BAD.has(rec.cls) && rec.replyPv[0] && pvMoves(move.after, [rec.replyPv[0]])[0];
+  // queue both at once, ahead of the long-running engine lines
+  [rec.prevented, rec.threat] = await Promise.all([idea(nullMove(fenBefore), 12, cancelled), idea(reply && nullMove(reply.after), 14, cancelled)]);
 }
 
 function renderExplanation() {
   const el = $('#explain');
   const cur = current();
   if (!state.game) return (el.innerHTML = '');
+  if (play.atLive) return play.renderPanel(el);
+  if (play.on && !cur.inVar && !cur.rec) {
+    el.innerHTML = `<div class="ex-empty">Looking back at an earlier position.<br><button class="btn small">Back to the game</button></div>`;
+    el.querySelector('button').addEventListener('click', () => goto(Infinity));
+    return;
+  }
   if (!cur.move) {
     el.innerHTML = `<div class="ex-empty">Starting position. Use → or click a move to step through the game.</div>`;
     return;
@@ -504,8 +558,16 @@ function renderExplanation() {
     el.innerHTML = `<div class="ex-empty"><span class="spinner"></span> Analysing ${esc(cur.move.san)}…</div>`;
     return;
   }
-  if (BAD.has(cur.rec.cls) && !cur.rec.threatChecked) computeThreat(cur.rec, cur.fen);
-  const ex = explainMove({ fenBefore: cur.fenBefore, move: cur.move, rec: cur.rec, prev: cur.prev, threat: cur.rec.threat });
+  if (!cur.rec.enriched && !state.analysing) {
+    const { rec } = cur;
+    enrich(rec, cur.fenBefore, cur.move, () => current().rec !== rec).then(() => {
+      // skipped because the user moved on: try again next time it's on screen
+      if (current().rec === rec) renderExplanation();
+      else rec.enriched = false;
+    });
+  }
+  const ex = explainMove({ fenBefore: cur.fenBefore, move: cur.move, rec: cur.rec, prev: cur.prev, prevMove: cur.prevMove, threat: cur.rec.threat, prevented: cur.rec.prevented, pov: state.pov });
+  const plans = [...new Set([state.pov || cur.move.color, other(state.pov || cur.move.color)])].map((side) => [side, planFor(cur.fen, side, 2)]).filter(([, list]) => list.length);
   const c = CLASSES[ex.cls];
   el.innerHTML = `
     <div class="ex-head" style="--c:${c.color}">
@@ -518,8 +580,10 @@ function renderExplanation() {
       ${ex.best ? `<button class="line-btn best" data-act="best"><b>Best:</b> ${esc(ex.best.line)}</button>` : ''}
       ${ex.threat ? `<button class="line-btn threat" data-act="threat"><b>Opponent's reply:</b> ${esc(ex.threat.line)}</button>` : ''}
     </div>
+    ${plans.length ? `<details class="plans"${localStorage.getItem('plans') === '0' ? '' : ' open'}><summary>What to aim for from here</summary>${plans.map(([side, list]) => `<p><b>${side === state.pov ? 'You' : colorName(side)}:</b> ${esc(list.join('; '))}.</p>`).join('')}</details>` : ''}
     ${cur.inVar ? '<div class="ex-note">Exploring a side line — this move was not played in the game.</div>' : timeNote()}
   `;
+  el.querySelector('.plans')?.addEventListener('toggle', (e) => localStorage.setItem('plans', e.target.open ? '1' : '0'));
   el.querySelector('[data-act=best]')?.addEventListener('click', () => playLine(cur.fenBefore, cur.rec.bestPv, true));
   el.querySelector('[data-act=threat]')?.addEventListener('click', () => playLine(cur.fen, cur.rec.replyPv, false));
 }
@@ -562,7 +626,7 @@ function renderVarBar() {
 
 function renderLines() {
   const el = $('#lines');
-  if (!state.showLines) {
+  if (play.on ? !play.aids.lines : !state.showLines) {
     el.innerHTML = '';
     return;
   }
@@ -671,7 +735,9 @@ function renderSummary() {
       <div><div class="acc-name">${esc(h.Black || 'Black')}</div><div class="acc-val b">${acc('b')}</div></div>
     </div>
     <table class="counts">${rows}</table>
+    ${done && !play.on ? coachNotes() : ''}
   `;
+  el.querySelectorAll('[data-goto]').forEach((b) => b.addEventListener('click', () => goto(+b.dataset.goto)));
   // clicking a category jumps to the next move of that type
   el.querySelectorAll('.crow').forEach((tr) =>
     tr.addEventListener('click', () => {
@@ -685,6 +751,93 @@ function renderSummary() {
   );
 }
 
+/** What a coach would say after the game: recurring kinds of mistakes, weakest phase, turning point. */
+function coachNotes() {
+  const { moves, fens } = state.game;
+  const label = (k) => `${fens[k].split(' ')[5]}${moves[k].color === 'w' ? '.' : '…'} ${moves[k].san}`;
+  const link = (k) => `<button class="mlink" data-goto="${k + 1}">${esc(label(k))}</button>`;
+  const phase = (k) => {
+    const heavy = fens[k].split(' ')[0].replace(/[^nbrqNBRQ]/g, '').split('').reduce((s, ch) => s + PIECE_VALUE[ch.toLowerCase()], 0);
+    return heavy <= 26 ? 'endgame' : k < 20 ? 'opening' : 'middlegame';
+  };
+  let html = '';
+  for (const c of state.pov ? [state.pov] : ['w', 'b']) {
+    const mine = state.records.map((r, k) => ({ r, k })).filter((x) => x.r?.color === c);
+    if (mine.length < 5) continue;
+    const themes = {};
+    for (const { r, k } of mine) {
+      if (!BAD.has(r.cls)) continue;
+      r.theme ||= explainMove({ fenBefore: fens[k], move: moves[k], rec: r, prev: state.records[k - 1], prevMove: moves[k - 1] }).theme || 'quiet';
+      (themes[r.theme] ||= []).push(k);
+    }
+    const points = [];
+    const total = Object.values(themes).reduce((n, l) => n + l.length, 0);
+    const ranked = Object.entries(themes).sort((a, b) => b[1].length - a[1].length);
+    if (!total) points.push('No real mistakes in this game.');
+    for (const [t, list] of ranked.slice(0, 2)) points.push(`${list.length} of ${total} slip${total > 1 ? 's' : ''} came from <b>${THEMES[t]}</b>: ${list.slice(0, 5).map(link).join(' ')}`);
+    const phases = ['opening', 'middlegame', 'endgame'].map((p) => ({ p, list: mine.filter((x) => phase(x.k) === p && x.r.cls !== 'book') })).filter((x) => x.list.length >= 4).map((x) => ({ p: x.p, acc: gameAccuracy(x.list.map((y) => y.r), c) })).sort((a, b) => a.acc - b.acc);
+    if (phases.length > 1 && phases[phases.length - 1].acc - phases[0].acc >= 5) points.push(`Weakest phase: the ${phases[0].p} (${phases[0].acc.toFixed(0)}% accuracy). Strongest: the ${phases[phases.length - 1].p} (${phases[phases.length - 1].acc.toFixed(0)}%).`);
+    const worst = mine.filter((x) => x.r.loss >= 15).sort((a, b) => b.r.loss - a.r.loss)[0];
+    if (worst) points.push(`The move that cost the most: ${link(worst.k)}`);
+    const fine = mine.filter((x) => x.r.cls === 'brilliant' || x.r.cls === 'great')[0];
+    if (fine) points.push(`Worth remembering: ${link(fine.k)}`);
+    html += `<h3>${state.pov ? 'Notes on your game' : `Notes for ${colorName(c)}`}</h3><ul class="notes">${points.map((p) => `<li>${p}</li>`).join('')}</ul>`;
+  }
+  return html;
+}
+
+// ------------------------------------------------------------------ playing
+
+function openSetup() {
+  const dlg = $('#play-dialog');
+  const saved = unfinishedGame();
+  $('#play-resume').hidden = !saved || play.on;
+  if (saved) $('#play-resume').textContent = `Resume your game against ${COACHES[saved.cfg.coach]?.name || 'the bot'} (move ${Math.floor(saved.moves.length / 2) + 1})`;
+  if (!dlg.open) dlg.showModal();
+}
+
+function setupPlayDialog() {
+  const dlg = $('#play-dialog');
+  const form = $('#play-form');
+  const cfg = { color: 'w', elo: 800, coach: 'nora', tc: '', help: '1', ...JSON.parse(localStorage.getItem('play:setup') || '{}') };
+  const aids = { ...DEFAULT_AIDS, ...JSON.parse(localStorage.getItem('play:aids') || '{}') };
+  $('#coach-pick').innerHTML = Object.entries(COACHES)
+    .map(([id, c]) => `<label><input type="radio" name="coach" value="${id}"><span class="avatar" style="background:${c.color}"><img alt="" src="pieces/cburnett/${c.piece}.svg"></span><b>${c.name}</b><span class="muted small">${c.about}</span></label>`)
+    .join('');
+  $('#aid-pick').innerHTML = Object.entries(AIDS)
+    .map(([k, [label, info]]) => `<label><input type="checkbox" name="aid" value="${k}"><span>${label}<br><span class="muted small">${info}</span></span></label>`)
+    .join('');
+  for (const [k, v] of Object.entries(cfg)) if (form.elements[k]) form.elements[k].value = v;
+  const sync = () => {
+    $('#elo-out').textContent = `${form.elo.value} · ${levelName(+form.elo.value)}`;
+    $('#aid-pick').hidden = form.elements.help.value !== '1';
+  };
+  form.addEventListener('input', sync);
+  document.querySelectorAll('[data-open-play]').forEach((b) =>
+    b.addEventListener('click', () => {
+      Object.assign(aids, JSON.parse(localStorage.getItem('play:aids') || '{}')); // may have changed during a game
+      form.querySelectorAll('[name=aid]').forEach((x) => (x.checked = aids[x.value]));
+      sync();
+      openSetup();
+    })
+  );
+  form.querySelectorAll('[name=aid]').forEach((x) => (x.checked = aids[x.value]));
+  sync();
+  $('#close-play').addEventListener('click', () => dlg.close());
+  $('#play-resume').addEventListener('click', () => play.resume());
+  form.addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (play.on && play.s.phase !== 'over' && state.game.moves.length > 1 && !confirm('Leave the game you are playing now?')) return;
+    const f = form.elements;
+    const chosen = { color: f.color.value, elo: +f.elo.value, coach: f.coach.value, tc: f.tc.value, help: f.help.value };
+    form.querySelectorAll('[name=aid]').forEach((x) => (aids[x.value] = x.checked));
+    localStorage.setItem('play:setup', JSON.stringify(chosen));
+    localStorage.setItem('play:aids', JSON.stringify(aids));
+    const [base, inc] = chosen.tc.split('+').map(Number);
+    play.start({ ...chosen, tc: chosen.tc ? { base, inc } : null, help: chosen.help === '1', aids: { ...aids } });
+  });
+}
+
 // ------------------------------------------------------------------ import
 
 function relDate(ts) {
@@ -696,18 +849,18 @@ async function fetchChessCom(user) {
   const list = $('#games-list');
   list.innerHTML = '<div class="muted"><span class="spinner"></span> Loading games…</div>';
   try {
-    const r = await fetch(`/api/chesscom/${encodeURIComponent(user)}/archives`);
+    const r = await fetch(`https://api.chess.com/pub/player/${encodeURIComponent(user.toLowerCase())}/games/archives`);
     if (!r.ok) throw new Error(r.status === 404 ? 'User not found' : 'HTTP ' + r.status);
     const { archives } = await r.json();
     const recent = (archives || []).slice(-2).reverse();
     let games = [];
     for (const a of recent) {
       const [y, m] = a.split('/').slice(-2);
-      const gr = await fetch(`/api/chesscom/${encodeURIComponent(user)}/${y}/${m}`);
+      const gr = await fetch(`https://api.chess.com/pub/player/${encodeURIComponent(user.toLowerCase())}/games/${y}/${m}`);
       if (gr.ok) games = games.concat((await gr.json()).games || []);
     }
     games = games.filter((g) => g.pgn && (g.rules || 'chess') === 'chess').sort((a, b) => b.end_time - a.end_time);
-    renderGameList(
+    saveGameList('chesscom', user,
       games.map((g) => {
         const meWhite = g.white.username.toLowerCase() === user.toLowerCase();
         const me = meWhite ? g.white : g.black;
@@ -717,7 +870,7 @@ async function fetchChessCom(user) {
       })
     );
   } catch (e) {
-    list.innerHTML = `<div class="err">Couldn't load games: ${esc(e.message)}</div>`;
+    showLoadError('chesscom', user, e);
   }
 }
 
@@ -725,11 +878,13 @@ async function fetchLichess(user) {
   const list = $('#games-list');
   list.innerHTML = '<div class="muted"><span class="spinner"></span> Loading games…</div>';
   try {
-    const r = await fetch(`/api/lichess/${encodeURIComponent(user)}?max=40`);
+    const r = await fetch(`https://lichess.org/api/games/user/${encodeURIComponent(user)}?max=40&pgnInJson=true&clocks=true&evals=false&opening=true`, {
+      headers: { Accept: 'application/x-ndjson' },
+    });
     if (!r.ok) throw new Error(r.status === 404 ? 'User not found' : 'HTTP ' + r.status);
     const text = await r.text();
     const games = text.split('\n').filter(Boolean).map((l) => JSON.parse(l)).filter((g) => g.variant === 'standard' && g.pgn);
-    renderGameList(
+    saveGameList('lichess', user,
       games.map((g) => {
         const wId = g.players.white.user?.name || 'Anonymous';
         const meWhite = wId.toLowerCase() === user.toLowerCase();
@@ -740,14 +895,38 @@ async function fetchLichess(user) {
       })
     );
   } catch (e) {
-    list.innerHTML = `<div class="err">Couldn't load games: ${esc(e.message)}</div>`;
+    showLoadError('lichess', user, e);
   }
 }
 
-function renderGameList(games) {
+const listKey = (site, user) => `games:${site}:${user.toLowerCase()}`;
+
+function saveGameList(site, user, games) {
+  renderGameList(games);
+  try {
+    localStorage.setItem(listKey(site, user), JSON.stringify(games.slice(0, 100)));
+  } catch (e) {
+    console.warn('Could not save the game list', e);
+  }
+}
+
+/** When offline (or the site is down), fall back to the last list we fetched. */
+function showLoadError(site, user, err) {
+  const list = $('#games-list');
+  const why = navigator.onLine ? err.message : "you're offline";
+  const saved = JSON.parse(localStorage.getItem(listKey(site, user)) || 'null');
+  if (!saved?.length) {
+    list.innerHTML = `<div class="err">Couldn't load games: ${esc(why)}</div>`;
+    return;
+  }
+  renderGameList(saved);
+  list.insertAdjacentHTML('afterbegin', `<div class="muted small">Couldn't load new games (${esc(why)}). Showing the last saved list.</div>`);
+}
+
+function renderGameList(games, none = 'No recent games found.') {
   const list = $('#games-list');
   if (!games.length) {
-    list.innerHTML = '<div class="muted">No recent games found.</div>';
+    list.innerHTML = `<div class="muted">${none}</div>`;
     return;
   }
   list.innerHTML = games
@@ -771,14 +950,19 @@ function renderGameList(games) {
 
 function setupUi() {
   const dlg = $('#import-dialog');
-  document.querySelectorAll('[data-open-import]').forEach((b) => b.addEventListener('click', () => dlg.showModal()));
+  setupPlayDialog();
+  document.querySelectorAll('[data-open-import]').forEach((b) => b.addEventListener('click', () => {
+    if ($('.tab.active').dataset.tab === 'mine') $('.tab.active').click(); // refresh the list
+    dlg.showModal();
+  }));
   $('#close-import').addEventListener('click', () => dlg.close());
 
   document.querySelectorAll('.tab').forEach((t) =>
     t.addEventListener('click', () => {
       document.querySelectorAll('.tab').forEach((x) => x.classList.toggle('active', x === t));
       document.querySelectorAll('.tab-panel').forEach((p) => (p.hidden = p.dataset.tab !== t.dataset.tab));
-      $('#games-list').innerHTML = '';
+      if (t.dataset.tab === 'mine') renderGameList(finishedGames().map((g) => ({ ...g, date: relDate(g.time) })), 'Games you finish against the bot are kept here.');
+      else $('#games-list').innerHTML = '';
       localStorage.setItem('importTab', t.dataset.tab);
     })
   );
@@ -810,7 +994,7 @@ function setupUi() {
     renderHeader();
     renderEvalBar();
   });
-  $('#var-exit').addEventListener('click', () => goto(state.variation ? state.variation.base : state.ply));
+  $('#var-exit').addEventListener('click', () => goto(play.on ? Infinity : state.variation ? state.variation.base : state.ply));
 
   const depthSel = $('#depth');
   depthSel.value = String(state.depth);
@@ -860,7 +1044,7 @@ function setupUi() {
   });
 
   document.addEventListener('keydown', (e) => {
-    if (e.target.matches('input, textarea, select') || dlg.open) return;
+    if (e.target.matches('input, textarea, select') || document.querySelector('dialog[open]')) return;
     if (e.key === 'ArrowLeft') step(-1);
     else if (e.key === 'ArrowRight') step(1);
     else if (e.key === 'ArrowUp' || e.key === 'Home') goto(0);
@@ -876,14 +1060,17 @@ async function main() {
   setupUi();
   board.set(new Chess().fen());
   $('#engine-status').textContent = 'Loading engine…';
+  await setupOffline();
   try {
-    state.book = await (await fetch('/data/openings.json')).json();
+    state.book = await (await fetch('data/openings.json')).json();
   } catch (e) {
     console.warn('Opening book not available', e);
   }
   try {
     await engine.init();
-    $('#engine-status').textContent = `${engine.name} · ${engine.threads} thread${engine.threads > 1 ? 's' : ''}`;
+    const label = `${engine.name} · ${engine.threads} thread${engine.threads > 1 ? 's' : ''}`;
+    $('#engine-status').textContent = label;
+    saveForOffline(engine.files, (s) => ($('#engine-status').textContent = `${label} · ${s}`));
   } catch (e) {
     $('#engine-status').textContent = 'Engine failed to load: ' + e.message;
   }
@@ -892,5 +1079,8 @@ async function main() {
   if (q) loadPgn(q);
 }
 
+window.addEventListener('pagehide', () => self.speechSynthesis?.cancel());
+
 window.__review = state; // handy for debugging in the console
+window.__play = play;
 main();

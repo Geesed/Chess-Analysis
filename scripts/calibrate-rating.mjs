@@ -268,3 +268,13 @@ function fit() {
 if (cmd === 'collect') await collect(+arg || 150);
 else if (cmd === 'analyse') await analyse(+arg || 14);
 else if (cmd === 'fit') fit();
+else if (cmd === 'groups') {
+  // used by calibrate-bot.mjs, where "white"/"black" hold a setting instead of a rating
+  const evals = new Map(readJsonl(EVALS).map((e) => [e.url, e.evals]));
+  const groups = {};
+  for (const g of readJsonl(GAMES)) for (const c of ['w', 'b']) if (evals.has(g.url)) (groups[g.white] ||= []).push(sideStats(g, evals.get(g.url), c).acplContested);
+  for (const [k, list] of Object.entries(groups)) {
+    const v = list.filter((x) => x != null).sort((a, b) => a - b);
+    console.log(`${k.padEnd(14)} n=${v.length}  median loss per contested move ${v[Math.floor(v.length / 2)]?.toFixed(0)}`);
+  }
+}

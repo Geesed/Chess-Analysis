@@ -1,5 +1,5 @@
 // Chess helpers used to *explain* moves: material, exchanges, forks, pins, threats...
-import { Chess } from '/vendor/chess.js';
+import { Chess } from '../vendor/chess.js';
 
 export { Chess };
 
@@ -276,6 +276,7 @@ export function describeMove(fen, uci) {
   if (m.captured) {
     const recapture = see(c, m.to);
     if (recapture === 0) add('capture', `wins a ${NAME[m.captured]} for free`, 20 + VAL[m.captured] * 4);
+    else if (VAL[m.captured] - recapture >= 1) add('capture', `takes the ${NAME[m.captured]} on ${m.to} with a ${NAME[m.piece]}`, 20 + 4 * (VAL[m.captured] - recapture));
     else if (VAL[m.captured] >= VAL[m.piece]) add('trade', `captures the ${NAME[m.captured]}`, 12);
     else add('capture', `takes the ${NAME[m.captured]} on ${m.to}`, 8);
   }
@@ -284,7 +285,7 @@ export function describeMove(fen, uci) {
   if (m.isKingsideCastle?.() || m.isQueensideCastle?.() || /^O-O/.test(m.san))
     add('castle', 'castles, tucking the king into safety and connecting the rooks', 25);
   const homeRank = me === 'w' ? '1' : '8';
-  if ((m.piece === 'n' || m.piece === 'b') && m.from[1] === homeRank && moveNo <= 15)
+  if ((m.piece === 'n' || m.piece === 'b') && m.from[1] === homeRank && moveNo <= 25)
     add('develop', `develops the ${NAME[m.piece]}`, 18);
   if (m.piece === 'p' && ['d4', 'e4', 'd5', 'e5'].includes(m.to) && moveNo <= 10)
     add('center', 'stakes a claim in the center', 15);
