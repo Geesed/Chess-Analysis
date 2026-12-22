@@ -1,0 +1,218 @@
+// Minimal interactive chessboard: renders a FEN, highlights, arrows, badges, click/drag to move.
+import { Chess } from './chessutil.js';
+
+const FILES = 'abcdefgh';
+// Right-click annotation colours (chess.com-like): plain = red, Shift = green, Ctrl = blue, Alt = yellow
+const MARK = {
+  red:    { sq: 'rgba(235, 97, 80, .8)',  arrow: '#e8763c' },
+  green:  { sq: 'rgba(120, 190, 70, .8)', arrow: '#15781b' },
+  blue:   { sq: 'rgba(70, 140, 220, .8)', arrow: '#2a6fd6' },
+  yellow: { sq: 'rgba(240, 200, 40, .85)', arrow: '#e6b800' },
+};
+const markColor = (e) => (e.shiftKey ? 'green' : e.ctrlKey || e.metaKey ? 'blue' : e.altKey ? 'yellow' : 'red');
+
+const GLYPH = { k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟' };
+
+export class Board {
+  constructor(el, { onMove } = {}) {
+    this.el = el;
+    this.onMove = onMove;
+    this.orientation = 'w';
+    this.fen = new Chess().fen();
+    this.selected = null;
+    this.opts = {};
+    this.pieceSet = 'cburnett';
+    this.marks = { squares: new Map(), arrows: new Map() };
+    el.addEventListener('contextmenu', (e) => e.preventDefault());
+    el.classList.add('board');
+    el.innerHTML = '';
+    this.grid = document.createElement('div');
+    this.grid.className = 'grid';
+    this.svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    this.svg.setAttribute('viewBox', '0 0 8 8');
+    this.svg.classList.add('arrows');
+    el.append(this.grid, this.svg);
+    this.squares = {};
+    for (let i = 0; i < 64; i++) {
+      const sq = document.createElement('div');
+      sq.className = 'sq';
+      sq.addEventListener('pointerdown', (e) => this._down(e, sq.dataset.sq));
+      this.grid.appendChild(sq);
+    }
+    window.addEventListener('pointerup', (e) => this._up(e));
+    window.addEventListener('pointermove', (e) => this._dragMove(e));
+  }
+
+  setPieceSet(name) {
+    this.pieceSet = name;
+    this.render();
+  }
+
+  clearMarks(rerender = true) {
+    const had = this.marks.squares.size || this.marks.arrows.size;
+    this.marks.squares.clear();
+    this.marks.arrows.clear();
+    if (had && rerender) this.render();
+  }
+
+  flip() {
+    this.orientation = this.orientation === 'w' ? 'b' : 'w';
+    this.render();
+  }
+
+  /** opts: { lastMove: {from,to}, arrows: [{from,to,color}], badge: {sq, sym, color} } */
+  set(fen, opts = {}) {
+    if (fen !== this.fen) this.clearMarks(false);
+    this.fen = fen;
+    this.opts = opts;
+    this.selected = null;
+    this.render();
+  }
+
+  render() {
+    const chess = new Chess(this.fen);
+    const { lastMove, badge } = this.opts;
+    const kingInCheck = chess.inCheck()
+      ? chess.board().flat().find((p) => p && p.type === 'k' && p.color === chess.turn())?.square
+      : null;
+    const targets = this.selected ? chess.moves({ square: this.selected, verbose: true }).map((m) => m.to) : [];
+    const cells = this.grid.children;
+    this.squares = {};
+    for (let i = 0; i < 64; i++) {
+      const r = Math.floor(i / 8);
+      const f = i % 8;
+      const file = this.orientation === 'w' ? f : 7 - f;
+      const rank = this.orientation === 'w' ? 8 - r : r + 1;
+      const name = FILES[file] + rank;
+      const cell = cells[i];
+      cell.dataset.sq = name;
+      this.squares[name] = cell;
+      const light = (file + rank) % 2 === 0; // a1 (file 0, rank 1) is dark
+      let cls = 'sq ' + (light ? 'light' : 'dark');
+      if (lastMove && (lastMove.from === name || lastMove.to === name)) cls += ' last';
+      if (this.selected === name) cls += ' sel';
+      if (kingInCheck === name) cls += ' check';
+      cell.className = cls;
+      const p = chess.get(name);
+      let html = '';
+      if (p) {
+        html +=
+          this.pieceSet === 'glyph'
+            ? `<span class="pc ${p.color === 'w' ? 'white' : 'black'}">${GLYPH[p.type]}&#xFE0E;</span>`
+            : `<img class="pc img" draggable="false" alt="" src="/pieces/${this.pieceSet}/${p.color}${p.type.toUpperCase()}.svg">`;
+      }
+      const mark = this.marks.squares.get(name);
+      if (mark) html += `<span class="mark" style="background:${MARK[mark].sq}"></span>`;
+      if (targets.includes(name)) html += `<span class="${p ? 'capture-ring' : 'dot'}"></span>`;
+      if (f === 0) html += `<span class="coord rank">${rank}</span>`;
+      if (r === 7) html += `<span class="coord file">${FILES[file]}</span>`;
+      if (badge && badge.sq === name)
+        html += `<span class="badge" style="background:${badge.color}" title="${badge.label || ''}">${badge.sym}</span>`;
+      cell.innerHTML = html;
+    }
+    this._drawArrows();
+  }
+
+  _center(sq) {
+    const f = FILES.indexOf(sq[0]);
+    const r = +sq[1];
+    const x = this.orientation === 'w' ? f : 7 - f;
+    const y = this.orientation === 'w' ? 8 - r : r - 1;
+    return [x + 0.5, y + 0.5];
+  }
+
+  _drawArrows() {
+    const arrows = [
+      ...(this.opts.arrows || []),
+      ...[...this.marks.arrows].map(([k, c]) => ({ from: k.slice(0, 2), to: k.slice(2, 4), color: MARK[c].arrow, opacity: 0.9 })),
+    ];
+    let html = '<defs>';
+    arrows.forEach((a, i) => {
+      html += `<marker id="ah${i}" markerWidth="4" markerHeight="4" refX="2" refY="2" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L4,2 L0,4 z" fill="${a.color}"/></marker>`;
+    });
+    html += '</defs>';
+    arrows.forEach((a, i) => {
+      const [x1, y1] = this._center(a.from);
+      const [x2, y2] = this._center(a.to);
+      const len = Math.hypot(x2 - x1, y2 - y1);
+      const k = (len - 0.45) / len; // stop short so the head sits inside the target square
+      const ex = x1 + (x2 - x1) * k;
+      const ey = y1 + (y2 - y1) * k;
+      html += `<line x1="${x1}" y1="${y1}" x2="${ex}" y2="${ey}" stroke="${a.color}" stroke-width="0.16" stroke-linecap="round" opacity="${a.opacity ?? 0.85}" marker-end="url(#ah${i})"/>`;
+    });
+    this.svg.innerHTML = html;
+  }
+
+  // ---------------------------------------------------------------- input
+  _down(e, sq) {
+    e.preventDefault();
+    if (e.button === 2) {
+      // start an annotation (square mark or arrow)
+      this.rdrag = { from: sq, color: markColor(e) };
+      return;
+    }
+    if (e.button !== 0) return;
+    this.clearMarks();
+    const chess = new Chess(this.fen);
+    const p = chess.get(sq);
+    if (this.selected && this.selected !== sq) {
+      const legal = chess.moves({ square: this.selected, verbose: true }).find((m) => m.to === sq);
+      if (legal) {
+        this._emit(this.selected, sq, legal);
+        return;
+      }
+    }
+    if (p && p.color === chess.turn()) {
+      this.selected = sq;
+      this.render();
+      // start drag
+      const pc = this.squares[sq].querySelector('.pc');
+      if (pc) {
+        this.drag = { from: sq, el: pc, startX: e.clientX, startY: e.clientY };
+      }
+    } else {
+      this.selected = null;
+      this.render();
+    }
+  }
+
+  _dragMove(e) {
+    if (!this.drag) return;
+    const dx = e.clientX - this.drag.startX;
+    const dy = e.clientY - this.drag.startY;
+    this.drag.el.style.transform = `translate(${dx}px, ${dy}px)`;
+    this.drag.el.classList.add('dragging');
+  }
+
+  _up(e) {
+    if (this.rdrag) {
+      const r = this.rdrag;
+      this.rdrag = null;
+      const t = document.elementsFromPoint(e.clientX, e.clientY).find((n) => n.classList && n.classList.contains('sq'));
+      if (!t || !this.el.contains(t)) return;
+      const to = t.dataset.sq;
+      const map = to === r.from ? this.marks.squares : this.marks.arrows;
+      const key = to === r.from ? to : r.from + to;
+      if (map.get(key) === r.color) map.delete(key);
+      else map.set(key, r.color);
+      this.render();
+      return;
+    }
+    if (!this.drag) return;
+    const drag = this.drag;
+    this.drag = null;
+    drag.el.style.transform = '';
+    drag.el.classList.remove('dragging');
+    const target = document.elementsFromPoint(e.clientX, e.clientY).find((n) => n.classList && n.classList.contains('sq'));
+    if (!target || target.dataset.sq === drag.from) return;
+    const chess = new Chess(this.fen);
+    const legal = chess.moves({ square: drag.from, verbose: true }).find((m) => m.to === target.dataset.sq);
+    if (legal) this._emit(drag.from, target.dataset.sq, legal);
+  }
+
+  _emit(from, to, legal) {
+    this.selected = null;
+    const promotion = legal.promotion ? 'q' : undefined; // auto-queen
+    this.onMove && this.onMove({ from, to, promotion });
+  }
+}

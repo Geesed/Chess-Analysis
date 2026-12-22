@@ -1,0 +1,24 @@
+{
+  "name": "chess-analysis",
+  "version": "1.0.0",
+  "description": "Free local chess game review: Stockfish in the browser + move explanations",
+  "scripts": {
+    "start": "node server.js --open",
+    "serve": "node server.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Geesed/Chess-Analysis.git"
+  },
+  "license": "GPL-3.0",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/Geesed/Chess-Analysis/issues"
+  },
+  "homepage": "https://github.com/Geesed/Chess-Analysis#readme",
+  "dependencies": {
+    "chess.js": "1.4.0",
+    "stockfish": "17.1.0"
+  },
+  "private": true
+}
