@@ -4,7 +4,7 @@
 // - Adds the cross-origin-isolation headers, so the multi-threaded engine also
 //   works on static hosts that can't send them (e.g. GitHub Pages)
 
-const SHELL = 'shell-v2';
+const SHELL = 'shell-v12';
 const ENGINE = 'engine-v1'; // also used by js/pwa.js
 
 const PIECE_SETS = ['cburnett', 'merida', 'chessnut', 'mpchess', 'fantasy', 'celtic', 'spatial', 'rhosgfx', 'shapes'];
@@ -20,13 +20,34 @@ const APP_FILES = [
   'js/board.js',
   'js/bot.js',
   'js/chessutil.js',
+  'js/clocks.js',
   'js/engine.js',
   'js/explain.js',
+  'js/explorer.js',
+  'js/movetree.js',
+  'js/notebook.js',
+  'js/notes.js',
+  'js/opening.js',
+  'js/families.js',
+  'js/midgame.js',
+  'js/openingguide.js',
+  'js/openinginfo.js',
+  'js/openings.js',
   'js/play.js',
   'js/position.js',
+  'js/startpos.js',
+  'js/puzzles.js',
   'js/pwa.js',
+  'js/report.js',
+  'js/reportui.js',
+  'js/reportworker.js',
+  'js/repertoire.js',
+  'js/voice.js',
   'vendor/chess.js',
+  'data/lines.json',
   'data/openings.json',
+  'data/opening-tree.json',
+  'data/puzzles.json',
   'icons/icon.svg',
   'icons/icon-192.png',
   'icons/icon-512.png',

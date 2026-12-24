@@ -137,7 +137,10 @@ export function evaluateMove({ fenBefore, move, resBefore, resAfter, prev, book 
     cls = 'miss';
 
   // Known opening theory (unless it's an outright mistake).
-  if (book && loss < 10 && cls !== 'forced') cls = 'book';
+  // A set-up the database only knows against other replies needs the engine's approval,
+  // and can't bring a game back into theory once a move has left it.
+  const theory = book && (!book.bySetup || (loss < 5 && (!prev || prev.cls === 'book' || prev.cls === 'forced')));
+  if (theory && loss < 10 && cls !== 'forced') cls = 'book';
 
   // Centipawn loss (lichess-style: evals capped at ±1000, mates count as ±1000).
   const cpLoss = played === bestUci ? 0 : Math.max(0, cpFor(bestEval, mover) - cpFor(afterEval, mover));
@@ -145,7 +148,7 @@ export function evaluateMove({ fenBefore, move, resBefore, resAfter, prev, book 
   return {
     cpLoss,
     color: mover,
-    book: book || null,
+    book: theory ? book : null,
     played,
     bestUci,
     bestEval,

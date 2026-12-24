@@ -83,11 +83,15 @@ export function nullMove(fen) {
 export function see(chess, sq, depth = 0) {
   const target = chess.get(sq);
   if (!target || target.color === chess.turn() || depth > 12) return 0;
-  const caps = chess.moves({ verbose: true }).filter((m) => m.to === sq);
-  if (!caps.length) return 0;
-  caps.sort((a, b) => VAL[a.piece] - VAL[b.piece] || (a.piece === 'k') - (b.piece === 'k'));
+  // The cheapest legal capture. Asking only the attackers for their moves is far quicker than listing every move.
   // A king capture is only legal if the square is not defended, so trying the cheapest is fine.
-  const m = caps[0];
+  const cost = (from) => VAL[chess.get(from).type] || 99;
+  let m = null;
+  for (const from of chess.attackers(sq, chess.turn()).sort((a, b) => cost(a) - cost(b))) {
+    m = chess.moves({ square: from, verbose: true }).find((x) => x.to === sq);
+    if (m) break;
+  }
+  if (!m) return 0;
   chess.move({ from: m.from, to: m.to, promotion: m.promotion ? 'q' : undefined });
   const v = (target.type === 'k' ? 100 : VAL[target.type]) + (m.promotion ? VAL.q - 1 : 0) - see(chess, sq, depth + 1);
   chess.undo();
@@ -344,7 +348,12 @@ export function lineOutcome(fen, ucis, mover, maxPlies = 10) {
     const recentCapture = m.captured || (moves[i - 1] && moves[i - 1].captured);
     if (i >= 1 && !c.inCheck() && !nextCaptures && !recentCapture) break;
   }
-  // cancel out like-for-like trades
+  cancelTrades(gained, lost);
+  return { delta, gained, lost, moves };
+}
+
+/** Cancel out like-for-like trades, in place. */
+function cancelTrades(gained, lost) {
   for (let i = gained.length - 1; i >= 0; i--) {
     const j = lost.indexOf(gained[i]);
     if (j >= 0) {
@@ -352,7 +361,30 @@ export function lineOutcome(fen, ucis, mover, maxPlies = 10) {
       lost.splice(j, 1);
     }
   }
-  return { delta, gained, lost, moves };
+}
+
+/**
+ * Like lineOutcome, but follows the line past the first quiet moment, to its last one: material that is won back,
+ * or only falls a few moves later, counts. moves ends where the balance last changed.
+ */
+export function settledOutcome(fen, ucis, mover, maxPlies = 13) {
+  const line = pvMoves(fen, ucis, maxPlies);
+  let end = 0;
+  line.forEach((m, i) => {
+    const next = line[i + 1];
+    // the last move of a line never counts: what it leaves hanging can't be seen
+    if (next && !m.captured && !m.promotion && !/[+#]/.test(m.san) && !next.captured && !next.promotion) end = i + 1;
+  });
+  const at = (f) => materialBalance(new Chess(f), mover);
+  const start = at(fen);
+  const moves = line.slice(0, end);
+  const delta = end ? at(moves[end - 1].after) - start : 0;
+  while (moves.length > 1 && at(moves[moves.length - 2].after) - start === delta) moves.pop();
+  const gained = [];
+  const lost = [];
+  for (const m of moves) if (m.captured) (m.color === mover ? gained : lost).push(m.captured);
+  cancelTrades(gained, lost);
+  return { delta, gained, lost, moves, settled: end > 0 };
 }
 
 function pieceList(types) {
@@ -385,6 +417,7 @@ export function isEarlyQueenMove(move, fen) {
 
 export function kingShieldPawnMove(move, fen) {
   if (move.piece !== 'p') return false;
+  if ('ah'.includes(move.from[0]) && '36'.includes(move.to[1])) return false; // h3 and the like are routine
   const c = new Chess(fen);
   const k = squaresOf(c, move.color).find((p) => p.type === 'k');
   if (!k) return false;

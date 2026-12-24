@@ -222,7 +222,11 @@ export function moveIdeas(fenBefore, move, prevMove) {
     if (Math.abs(d.effect) < 12 || (castled && d.owner === me) || d.type === 'kingattack' || d.type === 'undeveloped') continue;
     const own = d.owner === me;
     const gets = { outpost: 'puts', seventh: 'puts', rookfile: 'puts', kingactive: 'gets', bishoppair: 'secures' }[d.type] || 'creates';
-    if (d.effect > 0) idea(d.type, 10 + d.effect / 2, d.appeared ? (own ? `${gets} ${d.text}` : `leaves ${them} with ${d.text}`) : own ? `gets rid of ${d.text}` : d.type === 'centre' ? `challenges ${them}'s pawn center` : `takes away ${d.text} from ${them}`);
+    if (d.type === 'passive' && !d.appeared && own) {
+      if (d.sq !== move.from) idea(d.type, 10 + d.effect / 2, `gives the ${NAME[B[sqIndex(d.sq)].type]} on ${d.sq} more room`);
+    } else if (d.type === 'outpost' && !d.appeared && !own) {
+      idea(d.type, 10 + d.effect / 2, `gets rid of ${them}'s strong ${NAME[A[sqIndex(d.sq)].type]} on ${d.sq}, which no pawn could chase away`);
+    } else if (d.effect > 0) idea(d.type, 10 + d.effect / 2, d.appeared ? (own ? `${gets} ${d.text}` : `leaves ${them} with ${d.text}`) : own ? `gets rid of ${d.text}` : d.type === 'centre' ? `challenges ${them}'s pawn center` : `takes away ${d.text} from ${them}`);
     else if (d.appeared) cost(d.type, 10 - d.effect / 2, own ? `leaves ${colorName(me)} with ${d.text}` : `gives ${them} ${d.text}`);
     else if (own) cost(d.type, 10 - d.effect / 2, `gives up ${d.text}`);
   }

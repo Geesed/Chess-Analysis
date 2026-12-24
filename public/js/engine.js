@@ -11,7 +11,7 @@ const PHONE_ENGINE = {
   js: 'engine/stockfish-17.1-lite-51f59da.js',
   wasm: ['engine/stockfish-17.1-lite-51f59da.wasm'],
 };
-const FALLBACK_ENGINE = {
+export const FALLBACK_ENGINE = {
   // small single-threaded build for browsers without cross-origin isolation
   js: 'engine/stockfish-17.1-lite-single-03e3232.js',
   wasm: ['engine/stockfish-17.1-lite-single-03e3232.wasm'],
@@ -21,7 +21,9 @@ const FALLBACK_ENGINE = {
 const isPhone = () => /Android|iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 
 export class Engine {
-  constructor() {
+  /** lite: the small single-threaded build, for running several at once */
+  constructor({ lite = false } = {}) {
+    this.lite = lite;
     this.worker = null;
     this.listeners = new Set();
     // jobs asked for while the engine is still loading wait for it
@@ -31,32 +33,43 @@ export class Engine {
   }
 
   async init() {
-    const canThread = typeof SharedArrayBuffer !== 'undefined' && self.crossOriginIsolated;
+    const canThread = !this.lite && typeof SharedArrayBuffer !== 'undefined' && self.crossOriginIsolated;
     const phone = isPhone();
     const build = !canThread ? FALLBACK_ENGINE : phone ? PHONE_ENGINE : FULL_ENGINE;
     this.files = [build.js, ...build.wasm];
-    this.worker = new Worker(build.js);
+    this.worker = new Worker(new URL(`../${build.js}`, import.meta.url)); // also right when this runs inside a worker
+    const failed = new Promise((_, reject) => (this.worker.onerror = (e) => {
+      console.error('Engine worker error', e);
+      reject(new Error('The engine could not be loaded.'));
+    }));
+    failed.catch(() => {});
     this.worker.onmessage = (e) => {
       const line = typeof e.data === 'string' ? e.data : String(e.data);
       for (const fn of this.listeners) fn(line);
     };
-    this.worker.onerror = (e) => console.error('Engine worker error', e);
 
-    await this._waitFor('uci', (l) => l === 'uciok', (l) => {
+    const hello = this._waitFor('uci', (l) => l === 'uciok', (l) => {
       if (l.startsWith('id name')) this.name = l.slice(8);
     });
+    await Promise.race([hello, failed]);
     if (canThread) {
       const threads = Math.max(1, Math.min((navigator.hardwareConcurrency || 2) - 1, phone ? 4 : 8));
       this.send(`setoption name Threads value ${threads}`);
       this.send(`setoption name Hash value ${phone ? 32 : 128}`);
       this.threads = threads;
     } else {
-      this.send('setoption name Hash value 32');
+      this.send(`setoption name Hash value ${this.lite ? 16 : 32}`);
       this.threads = 1;
     }
     await this.ready();
     this._start();
     return this;
+  }
+
+  /** Shut the engine down for good. */
+  quit() {
+    this.worker?.terminate();
+    this.worker = null;
   }
 
   send(cmd) {

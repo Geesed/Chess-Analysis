@@ -14,8 +14,10 @@ const markColor = (e) => (e.shiftKey ? 'green' : e.ctrlKey || e.metaKey ? 'blue'
 const GLYPH = { k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟' };
 
 export class Board {
-  constructor(el, { onMove, canMove } = {}) {
+  constructor(el, { onMove, canMove, onMarks, keepMarks } = {}) {
     this.el = el;
+    this.onMarks = onMarks; // (squares, arrows) => the player drew or wiped something
+    this.keepMarks = keepMarks || (() => false); // do drawings survive a click on the board?
     this.onMove = onMove;
     this.canMove = canMove || (() => true); // (color) => may pieces of this colour be moved now?
     this.orientation = 'w';
@@ -62,12 +64,13 @@ export class Board {
     this.render();
   }
 
-  /** opts: { lastMove: {from,to}, arrows: [{from,to,color}], badge: {sq, sym, color}, hint: square } */
+  /** opts: { lastMove: {from,to}, arrows: [{from,to,color}], badge: {sq, sym, color}, hint: square, marks: {squares, arrows} (saved drawings) } */
   set(fen, opts = {}) {
     const moved = fen !== this.fen;
     if (moved) this.clearMarks(false);
     this.fen = fen;
     this.opts = opts;
+    if (opts.marks) this.marks = { squares: new Map(Object.entries(opts.marks.squares || {})), arrows: new Map(Object.entries(opts.marks.arrows || {})) };
     if (moved) {
       this.selected = null;
       this.drag = null;
@@ -76,6 +79,12 @@ export class Board {
     // same position, new arrows: don't redraw the piece out of the player's hand
     if (this.drag) this._drawArrows();
     else this.render();
+  }
+
+  /** New arrows on the same position, leaving pieces and choices alone. */
+  setArrows(arrows) {
+    this.opts = { ...this.opts, arrows };
+    this._drawArrows();
   }
 
   render() {
@@ -144,11 +153,15 @@ export class Board {
     arrows.forEach((a, i) => {
       const [x1, y1] = this._center(a.from);
       const [x2, y2] = this._center(a.to);
-      const len = Math.hypot(x2 - x1, y2 - y1);
+      // a knight's arrow goes round the corner: the two squares first, then the one
+      const dx = Math.abs(x2 - x1);
+      const dy = Math.abs(y2 - y1);
+      const corner = dx * dy === 2 ? (dx === 2 ? [x2, y1] : [x1, y2]) : null;
+      const [fx, fy] = corner || [x1, y1]; // where the last leg starts
+      const len = Math.hypot(x2 - fx, y2 - fy);
       const k = (len - 0.45) / len; // stop short so the head sits inside the target square
-      const ex = x1 + (x2 - x1) * k;
-      const ey = y1 + (y2 - y1) * k;
-      html += `<line x1="${x1}" y1="${y1}" x2="${ex}" y2="${ey}" stroke="${a.color}" stroke-width="0.16" stroke-linecap="round" opacity="${a.opacity ?? 0.85}" marker-end="url(#ah${i})"/>`;
+      const points = [[x1, y1], ...(corner ? [corner] : []), [fx + (x2 - fx) * k, fy + (y2 - fy) * k]];
+      html += `<polyline points="${points.join(' ')}" fill="none" stroke="${a.color}" stroke-width="0.16" stroke-linecap="round" stroke-linejoin="miter" opacity="${a.opacity ?? 0.85}" marker-end="url(#ah${i})"/>`;
     });
     this.svg.innerHTML = html;
   }
@@ -163,7 +176,10 @@ export class Board {
     }
     if (e.button !== 0) return;
     this._closePromotion();
-    this.clearMarks();
+    if (!this.keepMarks() && (this.marks.squares.size || this.marks.arrows.size)) {
+      this.clearMarks();
+      this._marksChanged();
+    }
     const chess = new Chess(this.fen);
     const p = chess.get(sq);
     if (this.selected && this.selected !== sq) {
@@ -207,6 +223,7 @@ export class Board {
       if (map.get(key) === r.color) map.delete(key);
       else map.set(key, r.color);
       this.render();
+      this._marksChanged();
       return;
     }
     if (!this.drag) return;
@@ -220,6 +237,10 @@ export class Board {
     const chess = new Chess(this.fen);
     const legal = chess.moves({ square: drag.from, verbose: true }).find((m) => m.to === target.dataset.sq);
     if (legal) this._emit(drag.from, target.dataset.sq, legal);
+  }
+
+  _marksChanged() {
+    this.onMarks?.(Object.fromEntries(this.marks.squares), Object.fromEntries(this.marks.arrows));
   }
 
   _emit(from, to, legal) {

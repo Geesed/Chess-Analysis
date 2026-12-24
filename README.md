@@ -4,15 +4,22 @@ A chess.com-style game review that runs entirely on your machine. No accounts, n
 
 - **Stockfish 17.1** (WASM, multi-threaded) runs in your browser
 - Every move is classified: **Brilliant, Great, Best, Excellent, Good, Book, Inaccuracy, Mistake, Miss, Blunder**
-- **Opening book** of about 8,000 theory positions, with the opening named (ECO code + name)
+- **Opening book** of about 8,000 theory positions, with the opening named (ECO code + name); a known set-up (the London, say) still counts when the database doesn't list it against that particular reply, as long as the engine agrees
+- **More detail** dropdown under each explanation: evaluation and winning chances, the main line, the best line and second choice, threats, and the strong and weak points of both sides (also in coach games, following the help settings)
 - A **plain-English explanation** of *why*, built from the position in front of you: what the move does, what it allows or prevents, where the engine's line ends up compared with the better move, and what to aim for next
 - **Play a bot** rated anywhere from 250 to 3200, with a live coach or a full review afterwards
+- **Explore lines during a game** while it waits, clock stopped
+- **Your own notes** on any game: text, !? marks, arrows, marked squares and side lines, saved as standard PGN
+- **Report** over your last 20–100 games on chess.com or lichess: the mistakes you repeat, with examples and puzzles to match
+- **Openings**: what people really play in every opening, how it scores and what Stockfish thinks, plus courses that teach you lines and test you on them at growing intervals
+- **Puzzles**: about 12,000 from lichess, matched to your rating, by theme, working offline
+- **Library** of annotated games and bookmarked positions
 - **Notes after each game**: which kinds of mistakes keep coming back, your weakest phase, the most costly move
 - Accuracy per player, eval bar, eval graph, best-move arrows
 - Game clocks: remaining time for both players, time spent per move, and a note on rushed mistakes (from the PGN clock data chess.com and lichess include)
 - Material tracker: captured pieces and the material lead next to each player (hover for piece values)
 - 9 piece styles + Unicode, 5 board colours
-- Load games by **chess.com or lichess username**, or paste any PGN/FEN
+- Load games by **chess.com or lichess username**, paste any PGN/FEN, or reopen your bot games, bookmarks and saved games
 - Move pieces on the board to try your own ideas: your move gets classified and explained too
 
 ## Run it
@@ -39,7 +46,7 @@ To install it as an app:
 
 Fetching new games from chess.com or lichess still needs internet. The last list you fetched for a username is saved, and pasting a PGN always works.
 
-Computers use the full engine (about 80 MB saved once). Phones and tablets use the 7 MB lite engine.
+Computers use the full engine (about 80 MB saved once). Phones and tablets use the 7 MB lite engine. Another 7 MB engine is saved for the report.
 
 ### Put it online (for phones)
 
@@ -53,12 +60,53 @@ Phones need the app served over HTTPS. `.github/workflows/pages.yml` publishes i
 | ↑ ↓ (Home/End) | Start / end of game |
 | ⟪ ⟫ buttons | Jump to previous / next key moment (mistakes, brilliancies) |
 | F | Flip board |
+| B | Bookmark the position |
+| Right-click (drag) | Mark a square (draw an arrow); Shift, Ctrl or Alt change the colour |
 | Click the graph | Jump to that point in the game |
 | Click a category in the summary | Jump to the next move of that type |
 | "Best:" / "Opponent's reply:" | Step through that line on the board |
 | Drag/click a piece | Explore a side line (Esc to return) |
 
 Depth 16 takes about 10–30 seconds for a typical game. Use 20+ for more reliable results.
+
+## Explore board
+
+**Explore** opens a free board at the starting position, where you move both sides.
+
+- The engine's three best lines, updated as it searches, with its choice as a blue arrow and the evaluation bar. Click a line to preview it, then keep it or go back.
+- Every move is rated and explained as in a review.
+- Every line you try is kept. Step back and play something else to start a branch; make any branch the main line, or delete it.
+- What other players do in the position, with results, and what the opening is about, for as long as the database goes.
+- Notes, drawings, bookmarks, saving to the library, copying the PGN or FEN, setting up any position, and playing on against the bot.
+
+The last board you worked on is kept in the browser: open Explore again and choose "Pick up where you left off". A bare FEN under Load game opens here too.
+
+## Notes, bookmarks and the library
+
+Write in **Your notes** next to the board. **Save annotated game** puts the game in the **Library**, and later changes save by themselves. To keep a side line, press **Add to notes** while looking at it. ☆ under the board bookmarks a position. All of this lives in this browser only, so use **Download PGN** for games you want to be sure of; pasting that PGN back in restores the notes.
+
+## Puzzles
+
+Press **Puzzles**. They follow your puzzle rating, or pick a theme such as forks or mate in 2, and easier or harder ones. After a wrong move the engine shows what is wrong with it and you can try again. Only your first try is rated, and a hint counts as a miss. Missed puzzles are kept under **Theme → Puzzles you missed** until you solve them without help.
+
+`node scripts/build-puzzles.mjs` picks a fresh set from the lichess database (Node 22.15+, downloads about 60 MB). It keeps puzzles that many people have played and liked, spread over all ratings.
+
+## Openings
+
+Press **Openings**. About 3,200 named openings are sorted into folders by kind of game, opening and variation; systems that go by several names, such as the London, have one folder. You can also search. **Study this opening** above a game under review, and in the report, comes to the same place.
+
+- **Explore** shows the moves played in each position: how often, how they score, the evaluation and the name. Play any move on the board; one that isn't in the database gets checked by the engine.
+- **Learn** builds a course: one sound answer for you against each reply you are likely to meet, most common first. Before each new move you read what the situation asks for, then the move and what it does, then you play the line from memory. Lines you know come back after 1, 3, 7, 16, 35 and 90 days; a slip starts a line over. The number on the button is how many are due.
+- Lines run to 8, 12 or 18 moves: choose per course in the Openings window. Longer lines build on what you already know. A line stops earlier where too few games go on.
+- The London folder has one course for the whole system, whatever Black plays.
+- **After the opening: plans and pawn breaks** and **Weak points and what to look out for** open under each position and finished line. The general advice for 39 main openings is written by hand (`openingguide.js`). The breaks and weak points of the position on the board are worked out from it, and the common mistakes and hardest replies come from the games.
+- ★ marks the move courses teach. Press ☆ next to another move to learn that one instead.
+
+How often a move is played comes from rated lichess games (not bullet) between players of 1600 and up, so it shows what you will meet. Which move you learn goes by what strong players choose (2500+ against 2300+), if Stockfish agrees. Evaluations are at depth 16, so differences of a tenth or two mean nothing. Progress is kept in this browser only.
+
+## Report
+
+Press **Report**, enter a chess.com or lichess username (or choose **Played here** for your games against the bot) and choose how many games. Several small engines analyse them side by side. The report ranks repeated habits by the winning chances they cost: unprotected pieces, missed or allowed tactics, weakest phase, time trouble, rushed moves, opponent's mistakes not used, winning positions not won, and openings that go badly. Each comes with examples that open the game at that move, and puzzles to practise. Results are kept, so running it again only analyses new games.
 
 ## Playing the bot
 
@@ -68,8 +116,12 @@ Press **Play**, pick an opponent, a rating, a colour and a clock, then choose ho
   - Every move is rated and explained, and after a mistake the coach waits so you can try again
   - Challenges and warnings at critical moments, without giving the move away
   - Hints in three steps: the goal, then the piece, then the move
-  - "What are you threatening?", unlimited takebacks, and optional suggestion arrows, threat arrows, evaluation bar, engine lines and voice. You can switch any of these during the game
+  - "What are you threatening?", unlimited takebacks, and optional suggestion arrows, threat arrows, evaluation bar, engine lines and voice. You can switch any of these during the game. The voice comes from your system, so pick one you like and press Listen; on a Mac, the downloadable Premium and Enhanced voices should sound best
 - **Just play, review afterwards**: no help until the game is over
+
+**Start from** lets you begin at any of about 3,200 named openings, a bookmark, the position on the board, or one you set up yourself. "Play from here" under a reviewed game does the same.
+
+**Explore lines** sets the game aside so you can move the pieces for both sides. Lines are rated only as far as your help settings allow, and in that case it counts as a hint. Without a coach it is a plain board, and free.
 
 Beating the bot earns up to three crowns, fewer the more help you used. Finished games are saved under **Load game → Played here**, and an unfinished one can be resumed from the Play window. Both are stored in this browser only.
 
@@ -90,6 +142,13 @@ From 1320 up, the bot uses Stockfish's own strength limiter. Stockfish can't go 
 | `public/js/explain.js` | Turns the above into sentences, and writes hints |
 | `public/js/bot.js` | Picks the bot's moves at a given rating |
 | `public/js/play.js` | Games against the bot: turns, clocks, takebacks, the coach |
+| `public/js/report.js`, `reportworker.js`, `reportui.js` | The report: summing up games, analysing them in the background, showing the result |
+| `public/js/movetree.js`, `explorer.js` | The explore board: moves with branches, and the screen |
+| `public/js/repertoire.js`, `openings.js` | Openings: the move tree and which lines to learn, and the screen |
+| `public/js/families.js` | Sorts the openings into folders |
+| `public/js/openinginfo.js`, `openingguide.js` | What each opening is about, its plans, problems and typical moves |
+| `public/js/midgame.js` | Finds pawn breaks and how to support them, and what a side should be working on |
+| `public/js/voice.js` | Picks a decent system voice and reads comments out loud |
 | `public/js/board.js` | Board rendering and input |
 | `public/js/app.js` | UI glue: import, navigation, side lines, graph, summary |
 
@@ -99,11 +158,13 @@ Explanations are rule-based, not AI-written, so they're instant and free. For qu
 
 I tried estimating the Elo level each player showed in a game, from centipawn loss on contested moves. Then I tested it against 740 player-games of real chess.com rapid; `scripts/calibrate-rating.mjs` reproduces it. The trend across rating bands is real: typical loss per contested move falls from about 146 below 600 to about 25 at 2400+. A single game is too noisy to use, though. Estimates landed within ±300 of the player's real level only 48% of the time, and players from about 900 to 1500 look nearly identical. So the app doesn't show one.
 
-To rebuild the opening book: `node scripts/build-openings.mjs` (downloads the lichess database).
+To rebuild the opening book: `node scripts/build-openings.mjs` (downloads the lichess database), then `node scripts/build-opening-tree.mjs` for the moves people play (Node 22.15+, downloads about 540 MB of games and runs Stockfish for some 30 minutes), then `node scripts/build-lines.mjs` for the list of openings.
 
 ## Credits & licenses
 
 - Engine: [Stockfish.js](https://github.com/nmrugg/stockfish.js) (GPL). Move logic: [chess.js](https://github.com/jhlywa/chess.js) (BSD-2)
+- Puzzles: [lichess puzzle database](https://database.lichess.org/#puzzles) (CC0)
+- Opening statistics: [lichess games database](https://database.lichess.org/) (CC0) and, for strong players, the [Lichess Elite Database](https://database.nikonoel.fr/) by nikonoel, selected from it
 - Opening names: [lichess-org/chess-openings](https://github.com/lichess-org/chess-openings) (CC0)
 - Piece sets from [lichess](https://github.com/lichess-org/lila/blob/master/COPYING.md):
   - cburnett (Colin M.L. Burnett) and merida (Armando Hernandez Marroquin), GPLv2+

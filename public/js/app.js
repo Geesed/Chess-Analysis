@@ -1,12 +1,22 @@
-import { Engine } from './engine.js';
+import { Engine, FALLBACK_ENGINE } from './engine.js';
 import { Board } from './board.js';
 import { Chess, pvMoves, formatLine, colorName, other, nullMove, legalMoveCount } from './chessutil.js';
 import {
   CLASSES, CLASS_ORDER, BAD, evaluateMove, terminalResult, positionEval, winPct, formatEval, gameAccuracy,
 } from './analyzer.js';
-import { explainMove, THEMES } from './explain.js';
+import { explainMove, moveDetails, positionOverview, THEMES } from './explain.js';
 import { Play, COACHES, AIDS, DEFAULT_AIDS, levelName, finishedGames, unfinishedGame } from './play.js';
+import { bookAt, bookLength, openingName } from './opening.js';
 import { planFor } from './position.js';
+import { parseNotes } from './notes.js';
+import { Notebook } from './notebook.js';
+import { StartPicker } from './startpos.js';
+import { Puzzles } from './puzzles.js';
+import { Openings } from './openings.js';
+import { Explorer } from './explorer.js';
+import { voices, chooseVoice, chosenVoice, setVoice, say } from './voice.js';
+import { ReportScreen } from './reportui.js';
+import { parseClocks, timeSpent as spentOnMove } from './clocks.js';
 import { setupOffline, saveForOffline } from './pwa.js';
 
 const $ = (s) => document.querySelector(s);
@@ -29,43 +39,80 @@ const state = {
   book: {},            // epd -> [eco, name, named?]
 };
 
-const START_EPD = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -';
-const epd = (fen) => fen.split(' ').slice(0, 4).join(' ');
-
-/** Book info for the move into fens[k], if every position from the start was book. */
-function bookAt(fenList, k) {
-  if (epd(fenList[0]) !== START_EPD) return null;
-  for (let i = 1; i <= k; i++) if (!state.book[epd(fenList[i])]) return null;
-  // name = deepest *named* position so far
-  for (let i = k; i >= 1; i--) {
-    const b = state.book[epd(fenList[i])];
-    if (b[2]) return { eco: b[0], name: b[1] };
-  }
-  const b = state.book[epd(fenList[k])];
-  return { eco: b[0], name: b[1] };
-}
-
-/** Opening name for the game: deepest named book position reached. */
-function openingName() {
-  const fens = state.game?.fens || [];
-  if (!fens.length || epd(fens[0]) !== START_EPD) return null;
-  let found = null;
-  for (let i = 1; i < fens.length && state.book[epd(fens[i])]; i++) {
-    const b = state.book[epd(fens[i])];
-    if (b[2]) found = `${b[1]} (${b[0]})`;
-  }
-  return found;
-}
-
 const engine = new Engine();
 const play = new Play({
-  state, engine, getResult, computeRecord, enrich, showLive, renderPosition, renderMoveList,
+  state, engine, getResult, computeRecord, enrich, showLive: (...a) => {
+    puzzles.leave();
+    openings.leave();
+    showLive(...a);
+  },
+  renderPosition, renderMoveList,
   renderLive: () => (renderLines(), renderEvalBar()),
   renderClocks: renderHeader,
   review: reviewPlayed,
   openSetup: () => openSetup(),
+  okToLeave: () => notebook.okToLeave(),
 });
-const board = new Board($('#board'), { onMove: userMove, canMove: (color) => play.canMove(color) });
+const board = new Board($('#board'), {
+  onMove: userMove,
+  canMove: (color) => (puzzles.on ? puzzles : openings.on ? openings : play).canMove(color),
+  onMarks: (squares, arrows) => notebook.setMarks(squares, arrows),
+  // drawings on a game under review are notes; elsewhere a click wipes them
+  keepMarks: () => !!state.game && !state.variation && !play.atLive && !studying(),
+});
+const puzzles = new Puzzles({
+  state, board, engine, renderPosition, renderMoveList,
+  toast: (text) => notebook.toast(text),
+  show: (game, color) => {
+    play.leave();
+    openings.leave();
+    showLive(game, color);
+  },
+  analyse: (game, color) => {
+    setGame(game, color);
+    goto(1);
+  },
+});
+const openings = new Openings({
+  state, engine, renderAll,
+  toast: (text) => notebook.toast(text),
+  miniBoard: (...a) => notebook.miniBoard(...a),
+  mayLeave: () => mayLeave(),
+  openSetup: () => openSetup(positionHere()),
+  show: (game, color) => {
+    play.leave();
+    puzzles.leave();
+    openings.leave();
+    showLive(game, color);
+  },
+});
+/** Puzzles and openings share the board, but have no game to review or keep notes on. */
+const studying = () => puzzles.on || openings.on;
+const notebook = new Notebook({
+  puzzling: studying,
+  state, board, play, current, goto, openLine, renderPosition, renderMoveList,
+  openSetup: (start) => openSetup(start),
+  openPgn: (pgn, pov, orientation) => {
+    if (!loadPgn(pgn, { orientation: pov })) return false;
+    if (orientation && orientation !== board.orientation) $('#flip').click();
+    return true;
+  },
+});
+
+const explorer = new Explorer({
+  state, engine, openings, getResult, current, renderPosition, renderMoveList, renderGraph, renderAll, runLive,
+  badge: badgeHtml,
+  toast: (text) => notebook.toast(text),
+  mayLeave: () => mayLeave(),
+  saved: () => notebook.update(),
+  setUp: (use) => starts.openEditor(use, current().fen),
+  show: (game) => {
+    play.leave();
+    puzzles.leave();
+    openings.leave();
+    showLive(game, null);
+  },
+});
 
 // ------------------------------------------------------------------ engine
 
@@ -85,7 +132,9 @@ async function getResult(fen, { depth = state.depth, multipv = 2, tag, cancelled
 
 // ------------------------------------------------------------------ game
 
+/** Returns whether the game was loaded. */
 function loadPgn(pgn, { orientation } = {}) {
+  if (!notebook.okToLeave()) return false;
   const chess = new Chess();
   try {
     chess.loadPgn(pgn.trim());
@@ -93,30 +142,18 @@ function loadPgn(pgn, { orientation } = {}) {
     try {
       // maybe it's a bare FEN
       const c = new Chess(pgn.trim());
-      return setGame({ headers: { FEN: c.fen() }, moves: [], fens: [c.fen()] });
+      explorer.start({ fen: c.fen() }); // nothing to review, so a board to try things on
+      return true;
     } catch {
       alert('Could not read that PGN: ' + e.message);
-      return;
+      return false;
     }
   }
   const moves = chess.history({ verbose: true });
   const fens = moves.length ? [moves[0].before, ...moves.map((m) => m.after)] : [chess.fen()];
   const headers = chess.getHeaders();
-  setGame({ headers, moves, fens, ...parseClocks(chess, moves, headers) }, orientation);
-}
-
-/** Clock times from [%clk h:mm:ss] comments. Returns { clocks: [sec|null per move], tc: {base, inc} | null } */
-function parseClocks(chess, moves, headers) {
-  const byFen = new Map();
-  for (const { fen, comment } of chess.getComments()) {
-    const m = comment && comment.match(/\[%clk\s+(\d+):(\d+):(\d+(?:\.\d+)?)\]/);
-    if (m) byFen.set(fen, +m[1] * 3600 + +m[2] * 60 + +m[3]);
-  }
-  const clocks = moves.map((m) => (byFen.has(m.after) ? byFen.get(m.after) : null));
-  if (!clocks.some((c) => c != null)) return { clocks: null, tc: null };
-  const t = (headers.TimeControl || '').match(/^(\d+)(?:\+(\d+(?:\.\d+)?))?/);
-  const tc = t ? { base: +t[1], inc: +(t[2] || 0) } : null;
-  return { clocks, tc };
+  setGame({ headers, moves, fens, ...parseClocks(chess, moves, headers), notes: parseNotes(pgn, moves) }, orientation);
+  return true;
 }
 
 /** Clock state at mainline ply p: remaining time for each side, plus time spent on the move into p. */
@@ -131,11 +168,7 @@ function clockAt(p) {
 }
 
 function timeSpent(i) {
-  const g = state.game;
-  if (!g || !g.clocks || g.clocks[i] == null) return null;
-  const prev = i >= 2 ? g.clocks[i - 2] : g.tc ? g.tc.base : null;
-  if (prev == null) return null;
-  return Math.max(0, prev - g.clocks[i] + (g.tc ? g.tc.inc : 0));
+  return spentOnMove(state.game?.clocks, state.game?.tc, i);
 }
 
 function fmtClock(sec) {
@@ -157,6 +190,8 @@ function fmtSpent(sec) {
 
 function setGame(game, orientation) {
   play.leave();
+  puzzles.leave();
+  openings.leave();
   resetGame(game, orientation);
   analyseGame();
 }
@@ -182,6 +217,7 @@ function resetGame(game, orientation) {
   state.gameToken++;
   engine.stop();
   state.game = game;
+  notebook.reset();
   state.pov = orientation || null;
   state.live = null;
   state.results = [];
@@ -228,7 +264,7 @@ function computeRecord(k) {
     resBefore: state.results[k],
     resAfter: state.results[k + 1],
     prev: state.records[k - 1],
-    book: bookAt(fens, k + 1),
+    book: bookAt(state.book, fens, k + 1),
   });
 }
 
@@ -277,7 +313,10 @@ function nextKeyMoment(dir = 1) {
 }
 
 function userMove({ from, to, promotion }) {
-  if (play.on) return play.userMove({ from, to, promotion });
+  if (puzzles.on) return puzzles.userMove({ from, to, promotion });
+  if (openings.on) return openings.userMove({ from, to, promotion });
+  if (play.on && !play.exploring) return play.userMove({ from, to, promotion });
+  if (explorer.on) return explorer.userMove({ from, to, promotion });
   const cur = current();
   const c = new Chess(cur.fen);
   let m;
@@ -332,17 +371,37 @@ function playLine(fen, pv, fromBefore) {
   renderMoveList();
 }
 
+/** Show a side line (moves as uci) that starts from mainline position `base`, at its idx-th move. */
+function openLine(base, ucis, idx) {
+  const moves = pvMoves(state.game.fens[base], ucis);
+  if (!moves.length) return;
+  state.variation = { base, moves, records: [], idx: Math.min(idx, moves.length) };
+  renderPosition();
+  renderMoveList();
+}
+
+/** What may be shown right now: during a game that depends on the help the user chose. */
+function helpNow() {
+  if (!play.on) return { rate: true, tell: true, judge: true };
+  const { feedback, advice, evalbar, lines } = play.aids;
+  // moves already played can be looked back on, except the one the coach asks to try again
+  const retry = play.s.phase === 'paused' && state.ply >= state.game.moves.length && !play.s.notes.move?.arrow;
+  const tell = state.variation && play.exploring ? !!advice && !retry : !retry;
+  return { rate: !play.exploring || !!feedback, tell, judge: !play.exploring || !!(feedback || evalbar || lines) };
+}
+
 async function ensureVarRecord() {
   const v = state.variation;
   if (!v || v.records[v.idx - 1]) return;
   const i = v.idx;
   const cur = current();
   const depth = Math.min(state.depth, 16);
-  const resBefore = await getResult(cur.fenBefore, { depth, multipv: 2 });
-  const resAfter = await getResult(cur.fen, { depth, multipv: 2 });
-  if (state.variation !== v || !resBefore) return;
+  const opts = { depth, multipv: 2, tag: 'var', cancelled: () => state.variation !== v };
+  const resBefore = await getResult(cur.fenBefore, opts);
+  const resAfter = await getResult(cur.fen, opts);
+  if (state.variation !== v || !resBefore || !resAfter) return;
   const line = state.game.fens.slice(0, v.base + 1).concat(v.moves.slice(0, i).map((m) => m.after));
-  v.records[i - 1] = evaluateMove({ fenBefore: cur.fenBefore, move: cur.move, resBefore, resAfter, prev: cur.prev, book: bookAt(line, line.length - 1) });
+  v.records[i - 1] = evaluateMove({ fenBefore: cur.fenBefore, move: cur.move, resBefore, resAfter, prev: cur.prev, book: bookAt(state.book, line, line.length - 1) });
   if (state.variation === v && v.idx === i) renderPosition();
 }
 
@@ -351,9 +410,11 @@ async function ensureVarRecord() {
 async function runLive() {
   const token = ++state.liveToken;
   engine.stop('live');
-  if (play.on) return renderLines(); // the coach runs its own analysis
+  if (studying()) return renderLines(); // no peeking
+  const exploring = play.exploring && play.aids.lines;
+  if (play.on && !exploring) return renderLines(); // the coach runs its own analysis
   const cur = current();
-  if (!state.showLines || state.analysing || !state.game) {
+  if (!(exploring || state.showLines) || state.analysing || !state.game) {
     renderLines();
     return;
   }
@@ -361,7 +422,7 @@ async function runLive() {
   renderLines();
   const fen = cur.fen;
   const res = await getResult(fen, {
-    depth: 22,
+    depth: explorer.on ? Math.max(22, state.depth) : 22,
     multipv: 3,
     tag: 'live',
     cancelled: () => token !== state.liveToken,
@@ -370,6 +431,7 @@ async function runLive() {
       state.live = { fen, lines: lines.slice() };
       renderLines();
       renderEvalBar();
+      if (explorer.on) board.setArrows(explorer.arrows());
     },
   });
   if (res && res.lines && token === state.liveToken) {
@@ -388,7 +450,9 @@ function cleanHeaders(h = {}) {
 }
 
 function renderAll() {
-  document.body.classList.toggle('playing', play.on);
+  document.body.classList.toggle('playing', play.on || studying());
+  document.body.classList.toggle('puzzling', studying());
+  document.body.classList.toggle('exploring', explorer.on);
   renderHeader();
   renderPosition();
   renderMoveList();
@@ -456,39 +520,51 @@ function renderHeader() {
     clk && clk[c] != null ? `<span class="clock ${c === 'w' ? 'cw' : 'cb'}${!over && toMove === c ? ' active' : ''}${clk[c] < 30 ? ' low' : ''}">${fmtClock(clk[c])}</span>` : '';
   $('#player-top').innerHTML = `<span class="swatch ${topColor === 'w' ? 'white' : 'black'}"></span><span class="pname">${esc(top)}</span>${capturedHtml(mat, topColor)}${clockHtml(topColor)}`;
   $('#player-bottom').innerHTML = `<span class="swatch ${botColor === 'w' ? 'white' : 'black'}"></span><span class="pname">${esc(bottom)}</span>${capturedHtml(mat, botColor)}${clockHtml(botColor)}`;
-  const opening = openingName() || h.Opening || (h.ECOUrl ? decodeURIComponent(h.ECOUrl.split('/').pop()).replace(/-/g, ' ') : '');
+  const opening = openingName(state.book, state.game?.fens || []) || h.Opening || (h.ECOUrl ? decodeURIComponent(h.ECOUrl.split('/').pop()).replace(/-/g, ' ') : '');
   $('#game-meta').textContent = [h.Event && h.Event !== '?' ? h.Event : '', h.Date && h.Date !== '????.??.??' ? h.Date : '', opening, h.Result]
     .filter(Boolean)
     .join(' · ');
+  $('#study-opening').hidden = play.on || studying() || !bookLength(state.book, state.game?.fens || []);
 }
 
 function renderPosition() {
   const cur = current();
-  const opts = play.atLive ? play.boardOpts() : { arrows: [] };
-  if (cur.move && !play.atLive) {
+  const opts = play.atLive ? play.boardOpts() : puzzles.atLive ? puzzles.boardOpts() : openings.on ? openings.boardOpts() : { arrows: [] };
+  const help = helpNow();
+  if (!cur.inVar && !studying()) opts.marks = state.game?.notes?.[state.ply] || {};
+  if (cur.move && !play.atLive && !puzzles.atLive && !openings.on) {
     opts.lastMove = { from: cur.move.from, to: cur.move.to };
-    if (cur.rec) {
+    if (cur.rec && help.rate) {
       const c = CLASSES[cur.rec.cls];
       opts.badge = { sq: cur.move.to, sym: c.sym, color: c.color, label: c.label };
-      if (cur.rec.bestUci && cur.rec.bestUci !== cur.rec.played)
+      if (help.tell && !explorer.on && cur.rec.bestUci && cur.rec.bestUci !== cur.rec.played)
         opts.arrows.push({ from: cur.rec.bestUci.slice(0, 2), to: cur.rec.bestUci.slice(2, 4), color: '#81b64c' });
     }
   }
+  if (explorer.on) opts.arrows = explorer.arrows();
   board.set(cur.fen, opts);
   renderHeader();
   renderEvalBar();
   renderExplanation();
   renderVarBar();
+  explorer.renderBook();
+  notebook.render();
   $('#to-move').textContent = '';
-  if (cur.inVar && !cur.rec) {
+  if (cur.inVar && !cur.rec && help.judge) {
     // explain the move first; live lines start once it's done (ensureVarRecord re-renders)
     state.liveToken++;
     engine.stop('live');
     ensureVarRecord();
+  } else if (!cur.inVar && explorer.todo()) {
+    state.liveToken++;
+    engine.stop('live');
+    renderLines();
+    explorer.work();
   } else runLive();
 }
 
 function currentEval() {
+  if (openings.on) return openings.eval();
   const cur = current();
   if (state.live && state.live.fen === cur.fen && state.live.lines.length) {
     const t = cur.fen.split(' ')[1] === 'w' ? 1 : -1;
@@ -500,7 +576,7 @@ function currentEval() {
 }
 
 function renderEvalBar() {
-  $('#evalbar').classList.toggle('off', play.on && !play.aids.evalbar);
+  $('#evalbar').classList.toggle('off', puzzles.on || (openings.on && !openings.showsEval) || (play.on && !play.aids.evalbar));
   // while the bot's move is still being looked at, keep showing the last known evaluation
   const ev = currentEval() || (play.on ? state.lastEval : null);
   state.lastEval = ev;
@@ -544,13 +620,21 @@ function renderExplanation() {
   const el = $('#explain');
   const cur = current();
   if (!state.game) return (el.innerHTML = '');
+  if (puzzles.on) return puzzles.renderPanel(el);
+  if (openings.on) return openings.renderPanel(el);
   if (play.atLive) return play.renderPanel(el);
+  const help = helpNow();
+  if (play.exploring && (!cur.inVar || !help.rate)) {
+    el.innerHTML = `<div class="ex-empty">Your game is waiting${play.s.cfg.tc ? ', and the clock is stopped' : ''}.<br>Move the pieces for both sides to try things out. Step back to start from an earlier position.${help.rate ? '' : '<br>Moves aren’t rated, because that help is switched off for this game.'}</div>`;
+    return;
+  }
   if (play.on && !cur.inVar && !cur.rec) {
     el.innerHTML = `<div class="ex-empty">Looking back at an earlier position.<br><button class="btn small">Back to the game</button></div>`;
     el.querySelector('button').addEventListener('click', () => goto(Infinity));
     return;
   }
   if (!cur.move) {
+    if (explorer.on) return (el.innerHTML = explorer.introHtml());
     el.innerHTML = `<div class="ex-empty">Starting position. Use → or click a move to step through the game.</div>`;
     return;
   }
@@ -566,7 +650,8 @@ function renderExplanation() {
       else rec.enriched = false;
     });
   }
-  const ex = explainMove({ fenBefore: cur.fenBefore, move: cur.move, rec: cur.rec, prev: cur.prev, prevMove: cur.prevMove, threat: cur.rec.threat, prevented: cur.rec.prevented, pov: state.pov });
+  const ex = explainMove({ fenBefore: cur.fenBefore, move: cur.move, rec: cur.rec, prev: cur.prev, prevMove: cur.prevMove, threat: cur.rec.threat, prevented: cur.rec.prevented, pov: state.pov, spoil: help.tell });
+  const details = moveDetails({ fenBefore: cur.fenBefore, move: cur.move, rec: cur.rec, threat: cur.rec.threat, prevented: cur.rec.prevented }).filter((r) => help.tell || !r.spoiler);
   const plans = [...new Set([state.pov || cur.move.color, other(state.pov || cur.move.color)])].map((side) => [side, planFor(cur.fen, side, 2)]).filter(([, list]) => list.length);
   const c = CLASSES[ex.cls];
   el.innerHTML = `
@@ -581,11 +666,23 @@ function renderExplanation() {
       ${ex.threat ? `<button class="line-btn threat" data-act="threat"><b>Opponent's reply:</b> ${esc(ex.threat.line)}</button>` : ''}
     </div>
     ${plans.length ? `<details class="plans"${localStorage.getItem('plans') === '0' ? '' : ' open'}><summary>What to aim for from here</summary>${plans.map(([side, list]) => `<p><b>${side === state.pov ? 'You' : colorName(side)}:</b> ${esc(list.join('; '))}.</p>`).join('')}</details>` : ''}
-    ${cur.inVar ? '<div class="ex-note">Exploring a side line — this move was not played in the game.</div>' : timeNote()}
+    <details class="more"${localStorage.getItem('more') === '1' ? ' open' : ''}><summary>More detail</summary>
+      ${detailRows(details)}
+      <h4>The position after ${esc(cur.move.san)}</h4>
+      ${detailRows(positionOverview(cur.fen, state.pov))}
+    </details>
+    ${cur.inVar ? `<div class="ex-note">${explorer.on ? 'Only a preview. Press “Keep this line”, or just play on from here, to add it to your moves.' : 'A side line: this move was not played in the game.'}</div>` : timeNote()}
   `;
   el.querySelector('.plans')?.addEventListener('toggle', (e) => localStorage.setItem('plans', e.target.open ? '1' : '0'));
+  el.querySelector('.more').addEventListener('toggle', (e) => localStorage.setItem('more', e.target.open ? '1' : '0'));
+  el.querySelectorAll('.more [data-row]').forEach((b) => b.addEventListener('click', () => playLine(cur.fenBefore, details[+b.dataset.row].pv, true)));
   el.querySelector('[data-act=best]')?.addEventListener('click', () => playLine(cur.fenBefore, cur.rec.bestPv, true));
   el.querySelector('[data-act=threat]')?.addEventListener('click', () => playLine(cur.fen, cur.rec.replyPv, false));
+}
+
+/** Rows of the "More detail" sections; lines that can be played out are buttons. */
+function detailRows(rows) {
+  return `<dl>${rows.map((r, i) => `<dt>${esc(r.label)}</dt><dd>${r.pv ? `<button class="mlink" data-row="${i}" title="Play this line on the board">${esc(r.text)}</button>` : esc(r.text)}</dd>`).join('')}</dl>`;
 }
 
 function timeNote() {
@@ -600,6 +697,18 @@ function timeNote() {
 function renderVarBar() {
   const v = state.variation;
   const bar = $('#varbar');
+  const explore = $('#explore');
+  explore.disabled = !play.canExplore;
+  explore.classList.toggle('on', !!play.exploring);
+  $('#var-title').textContent = play.exploring ? 'Exploring' : explorer.on ? 'Preview' : 'Side line';
+  $('#var-keep').hidden = !v;
+  $('#var-keep').textContent = explorer.on ? 'Keep this line' : 'Add to notes';
+  $('#var-exit').textContent = explorer.on ? 'Back (Esc)' : 'Back to game (Esc)';
+  $('#varmoves').innerHTML = '';
+  if (!v && play.exploring) {
+    bar.hidden = false;
+    return;
+  }
   if (!v) {
     bar.hidden = true;
     return;
@@ -626,7 +735,7 @@ function renderVarBar() {
 
 function renderLines() {
   const el = $('#lines');
-  if (play.on ? !play.aids.lines : !state.showLines) {
+  if (studying() || (play.on ? !play.aids.lines : !state.showLines)) {
     el.innerHTML = '';
     return;
   }
@@ -635,8 +744,8 @@ function renderLines() {
     return;
   }
   const cur = current();
-  if (!state.live || state.live.fen !== cur.fen) {
-    el.innerHTML = '';
+  if (!state.live || state.live.fen !== cur.fen || (explorer.on && !state.live.lines.length)) {
+    el.innerHTML = explorer.on ? `<div class="muted small">${new Chess(cur.fen).isGameOver() ? 'The game is over here.' : '<span class="spinner"></span> Looking for the best moves…'}</div>` : '';
     return;
   }
   const t = cur.fen.split(' ')[1] === 'w' ? 1 : -1;
@@ -658,6 +767,7 @@ function renderLines() {
 function renderMoveList() {
   const el = $('#moves');
   if (!state.game) return;
+  if (explorer.on) return explorer.renderMoves(el);
   const { moves, fens } = state.game;
   const startNum = +fens[0].split(' ')[5] || 1;
   const blackFirst = fens[0].split(' ')[1] === 'b';
@@ -668,7 +778,9 @@ function renderMoveList() {
     const isCur = !state.variation && state.ply === i + 1;
     const spent = timeSpent(i);
     const t = spent != null ? `<span class="spent" title="Time spent on this move">${fmtSpent(spent)}</span>` : '';
-    return `<span class="mv${isCur ? ' cur' : ''}" data-ply="${i + 1}">${r ? badgeHtml(r.cls, true) : ''}${esc(moves[i].san)}${t}</span>`;
+    const n = state.game.notes?.[i + 1];
+    const mine = n ? `${n.nag ? `<span class="nag">${n.nag}</span>` : ''}${n.text || n.lines?.length || Object.keys({ ...n.squares, ...n.arrows }).length ? `<span class="noted" title="${esc(n.text || 'Has notes')}">✎</span>` : ''}` : '';
+    return `<span class="mv${isCur ? ' cur' : ''}" data-ply="${i + 1}">${r ? badgeHtml(r.cls, true) : ''}${esc(moves[i].san)}${mine}${t}</span>`;
   };
   const offset = blackFirst ? 1 : 0;
   const total = moves.length + offset;
@@ -714,7 +826,7 @@ function renderGraph() {
 
 function renderSummary() {
   const el = $('#summary');
-  if (!state.game) return;
+  if (!state.game || explorer.on) return;
   const h = cleanHeaders(state.game.headers);
   const done = !state.analysing && state.records.length === state.game.moves.length;
   const acc = (c) => {
@@ -735,7 +847,7 @@ function renderSummary() {
       <div><div class="acc-name">${esc(h.Black || 'Black')}</div><div class="acc-val b">${acc('b')}</div></div>
     </div>
     <table class="counts">${rows}</table>
-    ${done && !play.on ? coachNotes() : ''}
+    ${done && !play.on && !studying() ? coachNotes() : ''}
   `;
   el.querySelectorAll('[data-goto]').forEach((b) => b.addEventListener('click', () => goto(+b.dataset.goto)));
   // clicking a category jumps to the next move of that type
@@ -788,11 +900,23 @@ function coachNotes() {
 
 // ------------------------------------------------------------------ playing
 
-function openSetup() {
+const starts = new StartPicker({ miniBoard: (...a) => notebook.miniBoard(...a), bookmarks: () => notebook.starts(), here: positionHere });
+
+/** The position on the board as a place to start from, with the moves that led to it. */
+function positionHere() {
+  if (!state.game) return null;
+  const { variation: v, ply } = state;
+  const moves = [...state.game.moves.slice(0, v ? v.base : ply), ...(v ? v.moves.slice(0, v.idx) : [])];
+  const last = moves[moves.length - 1];
+  return { fen: state.game.fens[0], moves: moves.map((m) => m.lan), name: last ? `the position after ${formatLine(last.before, [last])}` : 'this position' };
+}
+
+function openSetup(start = null) {
   const dlg = $('#play-dialog');
   const saved = unfinishedGame();
   $('#play-resume').hidden = !saved || play.on;
   if (saved) $('#play-resume').textContent = `Resume your game against ${COACHES[saved.cfg.coach]?.name || 'the bot'} (move ${Math.floor(saved.moves.length / 2) + 1})`;
+  starts.open(start);
   if (!dlg.open) dlg.showModal();
 }
 
@@ -811,7 +935,20 @@ function setupPlayDialog() {
   const sync = () => {
     $('#elo-out').textContent = `${form.elo.value} · ${levelName(+form.elo.value)}`;
     $('#aid-pick').hidden = form.elements.help.value !== '1';
+    $('#voice-pick').hidden = $('#aid-pick').hidden || !form.querySelector('[value=voice]').checked;
   };
+  const showVoices = () => {
+    const list = voices();
+    const best = chooseVoice(list);
+    $('#voice-choice').innerHTML = best || list.length ? `<option value="">Best on this device${best ? ` (${esc(best.name)})` : ''}</option>${list.map((v) => `<option value="${esc(v.voiceURI)}">${esc(v.name)} · ${esc(v.lang)}${v.localService ? '' : ' · online'}</option>`).join('')}` : '<option value="">No usable voice found</option>';
+    $('#voice-choice').value = list.some((v) => v.voiceURI === chosenVoice()) ? chosenVoice() : '';
+    $('#voice-try').disabled = !list.length;
+    $('#voice-hint').textContent = `${/Mac/.test(navigator.userAgent) ? 'For a more natural voice, download one marked Premium or Enhanced in System Settings → Accessibility → Read & Speak (Spoken Content on older systems) → System voice, then restart the browser.' : 'More natural voices can be added in your system’s speech settings.'}${list.some((v) => !v.localService) ? ' Voices marked online send the text to the browser’s maker to be spoken.' : ''}`;
+  };
+  showVoices();
+  self.speechSynthesis?.addEventListener?.('voiceschanged', showVoices); // browsers load them late
+  $('#voice-choice').addEventListener('change', (e) => setVoice(e.target.value));
+  $('#voice-try').addEventListener('click', () => say('Knight takes f6, check. That wins a pawn, but watch your back rank.'));
   form.addEventListener('input', sync);
   document.querySelectorAll('[data-open-play]').forEach((b) =>
     b.addEventListener('click', () => {
@@ -824,17 +961,19 @@ function setupPlayDialog() {
   form.querySelectorAll('[name=aid]').forEach((x) => (x.checked = aids[x.value]));
   sync();
   $('#close-play').addEventListener('click', () => dlg.close());
-  $('#play-resume').addEventListener('click', () => play.resume());
+  $('#play-resume').addEventListener('click', () => notebook.okToLeave() && play.resume());
   form.addEventListener('submit', (e) => {
     e.preventDefault();
-    if (play.on && play.s.phase !== 'over' && state.game.moves.length > 1 && !confirm('Leave the game you are playing now?')) return;
+    if (starts.problem) return alert(starts.problem);
+    if (play.on && play.s.phase !== 'over' && state.game.moves.length > play.s.base + 1 && !confirm('Leave the game you are playing now?')) return;
+    if (!notebook.okToLeave()) return;
     const f = form.elements;
     const chosen = { color: f.color.value, elo: +f.elo.value, coach: f.coach.value, tc: f.tc.value, help: f.help.value };
     form.querySelectorAll('[name=aid]').forEach((x) => (aids[x.value] = x.checked));
     localStorage.setItem('play:setup', JSON.stringify(chosen));
     localStorage.setItem('play:aids', JSON.stringify(aids));
     const [base, inc] = chosen.tc.split('+').map(Number);
-    play.start({ ...chosen, tc: chosen.tc ? { base, inc } : null, help: chosen.help === '1', aids: { ...aids } });
+    play.start({ ...chosen, tc: chosen.tc ? { base, inc } : null, help: chosen.help === '1', aids: { ...aids }, start: starts.start });
   });
 }
 
@@ -948,26 +1087,54 @@ function renderGameList(games, none = 'No recent games found.') {
 
 // ------------------------------------------------------------------ wiring
 
+/** Is it all right to replace what is on the board? */
+function mayLeave() {
+  if (notebook.live && !confirm('Leave the game you are playing? It stays saved, and you can resume it from Play.')) return false;
+  return notebook.okToLeave();
+}
+
+/** theme: a kind of puzzle to practise; otherwise whatever was chosen last. */
+function startPuzzles(theme) {
+  if (!mayLeave()) return;
+  if (theme) puzzles.data.theme = theme;
+  puzzles.next();
+}
+
+const report = new ReportScreen({
+  state,
+  toast: (text) => notebook.toast(text),
+  practise: startPuzzles,
+  study: (name, color) => openings.study(name, color),
+  openGame: (pgn, color, ply) => {
+    if (notebook.live && !confirm('Leave the game you are playing? It stays saved, and you can resume it from Play.')) return false;
+    if (!loadPgn(pgn, { orientation: color })) return false;
+    goto(ply);
+    return true;
+  },
+});
+
 function setupUi() {
   const dlg = $('#import-dialog');
   setupPlayDialog();
   document.querySelectorAll('[data-open-import]').forEach((b) => b.addEventListener('click', () => {
-    if ($('.tab.active').dataset.tab === 'mine') $('.tab.active').click(); // refresh the list
+    const tab = $('#import-dialog .tab.active');
+    if (['mine', 'bookmarks', 'games'].includes(tab.dataset.tab)) tab.click(); // refresh the list
     dlg.showModal();
   }));
   $('#close-import').addEventListener('click', () => dlg.close());
 
-  document.querySelectorAll('.tab').forEach((t) =>
+  document.querySelectorAll('#import-dialog .tab').forEach((t) =>
     t.addEventListener('click', () => {
-      document.querySelectorAll('.tab').forEach((x) => x.classList.toggle('active', x === t));
+      document.querySelectorAll('#import-dialog .tab').forEach((x) => x.classList.toggle('active', x === t));
       document.querySelectorAll('.tab-panel').forEach((p) => (p.hidden = p.dataset.tab !== t.dataset.tab));
       if (t.dataset.tab === 'mine') renderGameList(finishedGames().map((g) => ({ ...g, date: relDate(g.time) })), 'Games you finish against the bot are kept here.');
+      else if (['bookmarks', 'games'].includes(t.dataset.tab)) notebook.renderList($('#games-list'), t.dataset.tab);
       else $('#games-list').innerHTML = '';
       localStorage.setItem('importTab', t.dataset.tab);
     })
   );
   const savedTab = localStorage.getItem('importTab');
-  if (savedTab) document.querySelector(`.tab[data-tab=${savedTab}]`)?.click();
+  if (savedTab) document.querySelector(`#import-dialog .tab[data-tab=${savedTab}]`)?.click();
 
   $('#pgn-load').addEventListener('click', () => loadPgn($('#pgn-input').value));
   for (const site of ['chesscom', 'lichess']) {
@@ -994,7 +1161,11 @@ function setupUi() {
     renderHeader();
     renderEvalBar();
   });
-  $('#var-exit').addEventListener('click', () => goto(play.on ? Infinity : state.variation ? state.variation.base : state.ply));
+  document.querySelectorAll('[data-open-puzzles]').forEach((b) => b.addEventListener('click', () => startPuzzles()));
+  $('#study-opening').addEventListener('click', () => openings.studyGame(state.game, state.pov));
+  $('#play-here').addEventListener('click', () => openSetup(positionHere()));
+  $('#explore').addEventListener('click', () => (play.exploring ? play.stopExploring() : play.explore()));
+  $('#var-exit').addEventListener('click', () => play.exploring ? play.stopExploring() : goto(play.on ? Infinity : state.variation ? state.variation.base : state.ply));
 
   const depthSel = $('#depth');
   depthSel.value = String(state.depth);
@@ -1004,6 +1175,7 @@ function setupUi() {
     if (state.game) {
       state.gameToken++;
       engine.stop();
+      if (explorer.on) return explorer.rateAgain();
       state.results = [];
       state.records = [];
       renderAll();
@@ -1044,13 +1216,14 @@ function setupUi() {
   });
 
   document.addEventListener('keydown', (e) => {
-    if (e.target.matches('input, textarea, select') || document.querySelector('dialog[open]')) return;
+    if (e.metaKey || e.ctrlKey || e.altKey || e.target.matches('input, textarea, select') || document.querySelector('dialog[open]')) return;
     if (e.key === 'ArrowLeft') step(-1);
     else if (e.key === 'ArrowRight') step(1);
     else if (e.key === 'ArrowUp' || e.key === 'Home') goto(0);
     else if (e.key === 'ArrowDown' || e.key === 'End') goto(Infinity);
     else if (e.key === 'f') $('#flip').click();
-    else if (e.key === 'Escape' && state.variation) $('#var-exit').click();
+    else if (e.key === 'b') $('#bookmark').click();
+    else if (e.key === 'Escape' && (state.variation || play.exploring)) $('#var-exit').click();
     else return;
     e.preventDefault();
   });
@@ -1070,7 +1243,8 @@ async function main() {
     await engine.init();
     const label = `${engine.name} · ${engine.threads} thread${engine.threads > 1 ? 's' : ''}`;
     $('#engine-status').textContent = label;
-    saveForOffline(engine.files, (s) => ($('#engine-status').textContent = `${label} · ${s}`));
+    // the report uses the small engine, also for games against the bot when offline
+    saveForOffline([...new Set([...engine.files, FALLBACK_ENGINE.js, ...FALLBACK_ENGINE.wasm])], (s) => ($('#engine-status').textContent = `${label} · ${s}`));
   } catch (e) {
     $('#engine-status').textContent = 'Engine failed to load: ' + e.message;
   }
@@ -1083,4 +1257,9 @@ window.addEventListener('pagehide', () => self.speechSynthesis?.cancel());
 
 window.__review = state; // handy for debugging in the console
 window.__play = play;
+window.__puzzles = puzzles;
+window.__report = report;
+window.__openings = openings;
+window.__explorer = explorer;
+window.__notebook = notebook;
 main();

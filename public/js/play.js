@@ -1,37 +1,39 @@
 // Playing against the bot: turns, clocks, takebacks, saving, and the coach that comments as you go.
 import { Chess, pvMoves, lineOutcome, materialPhrase, nullMove, hangingPieces, describeMove, NAME, other } from './chessutil.js';
 import { BAD, CLASSES, forColor, mateFor, positionEval, threatsAgainst, winPct } from './analyzer.js';
-import { explainMove, hintFor, moveIdeaText } from './explain.js';
+import { explainMove, hintFor, moveIdeaText, moveDetails, positionOverview } from './explain.js';
 import { planFor } from './position.js';
 import { pickMove } from './bot.js';
+import { toPgn } from './notes.js';
+import { hush, say } from './voice.js';
 
 const DEPTH = 14; // coach analysis per position: quick enough to talk between moves
 const PAUSE_ON = new Set(['mistake', 'miss', 'blunder']);
 const CURRENT = 'play:current';
 const FINISHED = 'play:finished';
 
-/** The coaches only differ in looks, voice and tone; the analysis is the same. */
+/** The coaches only differ in looks and tone; the analysis is the same. */
 export const COACHES = {
   nora: {
-    name: 'Nora', piece: 'wN', color: '#5d8a32', about: 'Warm and encouraging', pitch: 1.15, rate: 1,
+    name: 'Nora', piece: 'wN', color: '#5d8a32', about: 'Warm and encouraging',
     hello: 'Good to see you! Play your game, and I will talk you through it.',
     good: ['Lovely.', 'Nice one!', 'I like that.'], best: ['Exactly right!', 'Beautiful, the best move.', 'You found it!'], bad: ["Let's look at that again.", 'Not quite, but we can fix it.', 'Careful here.'],
     win: 'Well played, you beat me!', loss: "I got this one, but you'll get the next.", draw: 'A draw. Well fought!',
   },
   theo: {
-    name: 'Theo', piece: 'wB', color: '#8877b7', about: 'Calm and thoughtful', pitch: 0.95, rate: 0.92,
+    name: 'Theo', piece: 'wB', color: '#8877b7', about: 'Calm and thoughtful',
     hello: 'Take your time. Before each move, ask what your opponent wants.',
     good: ['Sensible.', 'A sound choice.', 'Good.'], best: ['Precisely.', 'That is the move.', 'Very well judged.'], bad: ['Pause a moment.', 'Something was overlooked.', 'Think about what this allows.'],
     win: 'You earned that win. Well done.', loss: 'I won this time. There is plenty to learn from it.', draw: 'A draw. A fair result.',
   },
   viktor: {
-    name: 'Viktor', piece: 'bR', color: '#a8483f', about: 'Blunt and demanding', pitch: 0.75, rate: 1.02,
+    name: 'Viktor', piece: 'bR', color: '#a8483f', about: 'Blunt and demanding',
     hello: 'Sit. Play. I will tell you when it is bad.',
     good: ['Acceptable.', 'Fine.', 'It works.'], best: ['Good. Again like this.', 'Yes. Correct.', 'Strong.'], bad: ['No.', 'This is not good.', 'You did not check.'],
     win: 'You win. Do not get used to it.', loss: 'I win. Study the mistakes.', draw: 'Draw. Neither of us deserved more.',
   },
   iris: {
-    name: 'Iris', piece: 'bQ', color: '#3f7fa8', about: 'Precise and to the point', pitch: 1.05, rate: 1.1,
+    name: 'Iris', piece: 'bQ', color: '#3f7fa8', about: 'Precise and to the point',
     hello: 'Ready. I will keep it short.',
     good: ['Solid.', 'Reasonable.', 'Fine.'], best: ['Top move.', 'Accurate.', 'Optimal.'], bad: ['Inaccurate.', 'That has a problem.', 'There was better.'],
     win: 'You won. Clean result.', loss: 'I won. The review will show where it turned.', draw: 'Drawn.',
@@ -39,7 +41,8 @@ export const COACHES = {
 };
 
 export const AIDS = {
-  feedback: ['Move feedback', 'Rates and explains each move you make'],
+  feedback: ['Move ratings', 'Rates each move you make and says how good it was, and why'],
+  advice: ['Move suggestions', 'After your move, says what was better and what to aim for next'],
   pause: ['Stop me on mistakes', 'Waits so you can take the move back and try again'],
   tips: ['Pointers', 'Speaks up at critical moments, without giving the move away'],
   suggest: ['Suggestion arrows', 'Green arrows on moves worth considering'],
@@ -48,7 +51,7 @@ export const AIDS = {
   lines: ['Engine lines', 'What Stockfish is thinking'],
   voice: ['Voice', 'Reads the comments out loud'],
 };
-export const DEFAULT_AIDS = { feedback: true, pause: true, tips: true, suggest: false, threats: false, evalbar: true, lines: false, voice: false };
+export const DEFAULT_AIDS = { feedback: true, advice: true, pause: true, tips: true, suggest: false, threats: false, evalbar: true, lines: false, voice: false };
 
 export const levelName = (elo) =>
   elo < 600 ? 'new to chess' : elo < 1000 ? 'beginner' : elo < 1400 ? 'intermediate' : elo < 1800 ? 'club player' : elo < 2200 ? 'advanced' : elo < 2600 ? 'master' : elo < 3000 ? 'elite' : 'full engine';
@@ -74,19 +77,6 @@ const pick = (list) => list[Math.floor(Math.random() * list.length)];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 
-/** "Nxf6+" -> "knight takes f 6, check", for the voice. */
-function speakable(text) {
-  const P = { N: 'knight', B: 'bishop', R: 'rook', Q: 'queen', K: 'king' };
-  return text
-    .replace(/\b\d+\.(\.\.)? (?=[NBRQKOa-h][\w-]*[\d-])/g, '')
-    .replace(/O-O-O/g, 'castles queenside')
-    .replace(/O-O/g, 'castles')
-    .replace(/\b([NBRQK])?([a-h]?[1-8]?)(x)?([a-h])([1-8])(=[QRBN])?([+#])?/g, (m, p, dis, x, f, r, promo, chk) => {
-      if (!p && !x && !promo && !chk && dis) return m;
-      return `${p ? P[p] + ' ' : ''}${dis ? dis.split('').join(' ') + ' ' : ''}${x ? 'takes ' : ''}${f} ${r}${promo ? ' promoting to a ' + P[promo[1]] : ''}${chk === '+' ? ', check' : chk ? ', checkmate' : ''}`;
-    });
-}
-
 /**
  * app: { state, engine, getResult, computeRecord, enrich, showLive, renderLive, renderPosition, renderMoveList, renderClocks, review, openSetup }
  */
@@ -110,13 +100,20 @@ export class Play {
     return this.s.cfg.help ? this.s.cfg.aids : {};
   }
   get atLive() {
-    return this.on && !this.app.state.variation && this.app.state.ply === this.game.moves.length;
+    return this.on && !this.s.exploring && !this.app.state.variation && this.app.state.ply === this.game.moves.length;
   }
   get fen() {
     return this.game.fens[this.game.fens.length - 1];
   }
+  /** Trying out lines while the game waits. */
+  get exploring() {
+    return this.on && this.s.exploring;
+  }
+  get canExplore() {
+    return this.on && ['user', 'paused'].includes(this.s.phase);
+  }
   canMove(color) {
-    return !this.on || (this.atLive && this.s.phase === 'user' && color === this.s.user);
+    return !this.on || this.s.exploring || (this.atLive && this.s.phase === 'user' && color === this.s.user);
   }
 
   // ---------------------------------------------------------------- session
@@ -124,14 +121,18 @@ export class Play {
   /** cfg: { color: 'w'|'b'|'random', elo, coach, tc: {base, inc}|null, help: bool, aids } */
   start(cfg, saved) {
     this.leave();
+    cfg = { ...cfg, aids: { ...DEFAULT_AIDS, ...cfg.aids } }; // games saved before an option existed
     const user = saved?.user || (cfg.color === 'random' ? pick(['w', 'b']) : cfg.color);
-    const chess = new Chess();
-    const moves = (saved?.moves || []).map((u) => chess.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] }));
+    // cfg.start: { fen, moves, name } to begin somewhere else; its moves count as already played
+    const fen = cfg.start?.fen || new Chess().fen();
+    const chess = new Chess(fen);
+    const moves = (saved?.moves || cfg.start?.moves || []).map((u) => chess.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] }));
     const base = cfg.tc ? cfg.tc.base : null;
     this.s = {
       cfg, user, chess, token: 0, phase: 'idle', // idle | user | judging | paused | bot | over
       left: saved?.left || { w: base, b: base }, since: 0,
       hints: saved?.hints || 0, undos: saved?.undos || 0,
+      base: cfg.start?.moves.length || 0, // moves that were there before the game began
       result: null, res: null, hint: 0, notes: {}, lastPlan: '',
     };
     const me = { name: 'You' };
@@ -140,9 +141,10 @@ export class Play {
     const headers = { Event: cfg.help ? 'Coach game' : 'Game vs bot', Date: new Date().toISOString().slice(0, 10).replace(/-/g, '.'), White: w.name, Black: b.name };
     if (w.elo) headers.WhiteElo = w.elo;
     if (b.elo) headers.BlackElo = b.elo;
+    if (cfg.start) headers.StartedFrom = cfg.start.name;
     if (cfg.tc) headers.TimeControl = `${cfg.tc.base}+${cfg.tc.inc}`;
-    this.app.showLive({ headers, moves, fens: [new Chess().fen(), ...moves.map((m) => m.after)], clocks: cfg.tc ? saved?.clocks || [] : null, tc: cfg.tc }, user);
-    this.s.notes = { hello: saved ? 'Welcome back. We carry on where we stopped.' : this.coach.hello };
+    this.app.showLive({ headers, moves, fens: [fen, ...moves.map((m) => m.after)], clocks: cfg.tc ? saved?.clocks || moves.map(() => null) : null, tc: cfg.tc, notes: saved?.notes || {} }, user);
+    this.s.notes = { hello: saved ? 'Welcome back. We carry on where we stopped.' : cfg.start ? `${this.coach.hello} We start from ${cfg.start.name === 'Your own position' ? 'your own position' : cfg.start.name}.` : this.coach.hello };
     this._speak(this.s.notes.hello);
     this._next();
   }
@@ -158,12 +160,47 @@ export class Play {
     this.s.token++;
     this.s = null;
     this.app.engine.stop();
-    self.speechSynthesis?.cancel();
+    hush();
   }
 
   _save() {
     const { cfg, user, left, hints, undos } = this.s;
-    writeJson(CURRENT, { cfg, user, left, hints, undos, moves: this.game.moves.map((m) => m.lan), clocks: this.game.clocks });
+    writeJson(CURRENT, { cfg, user, left, hints, undos, moves: this.game.moves.map((m) => m.lan), clocks: this.game.clocks, notes: this.game.notes });
+  }
+
+  /** The user's notes changed: keep them with the unfinished game. */
+  keep() {
+    if (this.on && this.s.phase !== 'over') this._save();
+  }
+
+  // ---------------------------------------------------------------- exploring
+
+  /** Set the game aside, clock stopped, and let the user move the pieces for both sides. */
+  explore() {
+    const s = this.s;
+    if (!this.canExplore || s.exploring) return;
+    s.left = this.clock() || s.left;
+    s.exploring = true;
+    // seeing the engine's opinion on a line is help, like a hint
+    if (this.aids.feedback || this.aids.evalbar || this.aids.lines) s.hints++;
+    hush();
+    this._save();
+    this._render();
+  }
+
+  stopExploring() {
+    const s = this.s;
+    if (!this.exploring) return;
+    const { state, engine } = this.app;
+    s.exploring = false;
+    s.since = performance.now();
+    state.variation = null;
+    state.ply = this.game.moves.length;
+    state.liveToken++;
+    // don't make the bot wait for searches nobody needs any more
+    engine.stop('var');
+    engine.stop('live');
+    this._render();
   }
 
   // ---------------------------------------------------------------- turns
@@ -184,7 +221,7 @@ export class Play {
     const { left, chess, cfg } = this.s;
     const move = chess.move({ from: m.from, to: m.to, promotion: m.promotion });
     if (cfg.tc) {
-      if (this.game.moves.length) left[move.color] = Math.max(0, left[move.color] - (performance.now() - this.s.since) / 1000) + cfg.tc.inc;
+      if (this.game.moves.length > this.s.base) left[move.color] = Math.max(0, left[move.color] - (performance.now() - this.s.since) / 1000) + cfg.tc.inc;
       this.game.clocks.push(left[move.color]);
     }
     const follow = this.atLive;
@@ -241,14 +278,15 @@ export class Play {
     s.notes = {};
     s.hint = 0;
     s.threat = null;
-    if (this.aids.feedback) {
+    if (this.aids.feedback || this.aids.advice || this.aids.pause) {
       const over = s.chess.isGameOver();
       s.phase = 'judging';
       this._render();
       const rec = await this._judge(k);
       if (!rec) return;
-      this._comment(k, rec, hadTip);
-      if (!over && this.aids.pause && PAUSE_ON.has(rec.cls)) {
+      const pause = !over && this.aids.pause && PAUSE_ON.has(rec.cls);
+      this._comment(k, rec, hadTip, pause);
+      if (pause) {
         s.phase = 'paused';
         this._render();
         return;
@@ -276,14 +314,19 @@ export class Play {
     return stale() ? null : rec;
   }
 
-  _comment(k, rec, hadTip) {
+  /** pausing: the user may try again, so suggestions mustn't give the better move away. */
+  _comment(k, rec, hadTip, pausing) {
     const s = this.s;
+    const { feedback, advice } = this.aids;
     const ex = this._explain(k, rec, false);
     const bad = BAD.has(rec.cls);
     const top = ['best', 'great', 'brilliant'].includes(rec.cls);
     const opener = hadTip && top ? pick(['You spotted it!', "That's the one."]) : pick(this.coach[bad ? 'bad' : top ? 'best' : 'good']);
-    s.notes.move = { k, opener, cls: rec.cls, title: ex.title, points: ex.points.slice(0, bad ? 3 : 2) };
-    this._speak(`${opener} ${s.notes.move.points.slice(0, 2).join(' ')}`);
+    const verdict = ex.points.filter((x) => !ex.advice.includes(x)).slice(0, bad ? 3 : 2);
+    const suggestions = !advice ? [] : (pausing ? ex : this._explain(k, rec, true)).advice.slice(0, 2);
+    s.notes.move = { k, cls: rec.cls, title: ex.title, rated: feedback, rec, opener: feedback ? opener : '', points: feedback ? verdict : [], advice: suggestions };
+    const spoken = [...s.notes.move.points.slice(0, 2), ...suggestions.slice(0, 1)];
+    if (spoken.length) this._speak([s.notes.move.opener, ...spoken].join(' '));
   }
 
   _explain(k, rec, spoil) {
@@ -352,21 +395,22 @@ export class Play {
     const n = this.game.moves.length;
     // undo the user's own last move, plus the bot's answer if it came
     const drop = s.chess.turn() === s.user ? 2 : 1;
-    if (n < drop) return;
+    if (n - drop < s.base) return;
     s.token++;
     this.app.engine.stop();
-    self.speechSynthesis?.cancel();
+    hush();
     for (let i = 0; i < drop; i++) s.chess.undo();
     const keep = n - drop;
     const { state } = this.app;
     this.game.moves.length = keep;
     this.game.fens.length = keep + 1;
+    for (const k of Object.keys(this.game.notes)) if (+k > keep) delete this.game.notes[k];
     state.results.length = Math.min(state.results.length, keep + 1);
     state.records.length = Math.min(state.records.length, keep);
     if (s.cfg.tc) {
       this.game.clocks.length = keep;
       s.left = { w: s.cfg.tc.base, b: s.cfg.tc.base };
-      this.game.moves.forEach((m, i) => (s.left[m.color] = this.game.clocks[i]));
+      this.game.moves.forEach((m, i) => (s.left[m.color] = this.game.clocks[i] ?? s.left[m.color]));
     }
     state.variation = null;
     state.ply = keep;
@@ -387,10 +431,12 @@ export class Play {
     if (!note || s.phase !== 'paused') return;
     s.hints++;
     const rec = this.app.state.records[note.k];
-    note.points = this._explain(note.k, rec, true).points;
+    const ex = this._explain(note.k, rec, true);
+    const best = pvMoves(this.game.fens[note.k], [rec.bestUci])[0];
+    note.advice = ex.advice.some((x) => x.includes(best.san)) ? ex.advice : [...ex.advice, `The best move was ${best.san}.`];
     note.arrow = rec.bestUci;
     this._render();
-    this._speak(note.points[note.points.length - 1]);
+    this._speak(note.advice[note.advice.length - 1]);
   }
 
   /** Each press gives a bit more away: the goal, then the piece, then the move. */
@@ -445,7 +491,7 @@ export class Play {
   setAid(key, value) {
     this.s.cfg.aids[key] = value;
     writeJson('play:aids', this.s.cfg.aids);
-    if (key === 'voice' && !value) self.speechSynthesis?.cancel();
+    if (key === 'voice' && !value) hush();
     if (this.s.phase === 'user' && value && !this.s.res) this._think();
     this._render();
   }
@@ -457,7 +503,7 @@ export class Play {
     const s = this.s;
     if (!s.cfg.tc) return null;
     const left = { ...s.left };
-    if (['user', 'bot'].includes(s.phase) && this.game.moves.length) {
+    if (!s.exploring && ['user', 'bot'].includes(s.phase) && this.game.moves.length > s.base) {
       const c = s.chess.turn();
       left[c] = Math.max(0, left[c] - (performance.now() - s.since) / 1000);
     }
@@ -465,7 +511,7 @@ export class Play {
   }
 
   _tick() {
-    if (!this.on || !this.s.cfg.tc || !['user', 'bot'].includes(this.s.phase)) return;
+    if (!this.on || this.s.exploring || !this.s.cfg.tc || !['user', 'bot'].includes(this.s.phase)) return;
     const left = this.clock();
     const c = this.s.chess.turn();
     if (left[c] <= 0) {
@@ -492,9 +538,9 @@ export class Play {
     s.result = { result, how, won, draw, crowns: won ? this._crowns() : 0 };
     Object.assign(this.game.headers, { Result: result, Termination: `${draw ? 'Drawn' : won ? 'You won' : `${this.coach.name} won`} ${how}` });
     localStorage.removeItem(CURRENT);
-    if (this.game.moves.length >= 2) {
+    if (this.game.moves.length >= s.base + 2) {
       const list = finishedGames();
-      list.unshift({ pgn: this._pgn(), orientation: s.user, opp: `${this.coach.name} (${s.cfg.elo})`, res: draw ? 'draw' : won ? 'win' : 'loss', kind: s.cfg.help ? 'coach' : 'bot', time: Date.now() });
+      list.unshift({ pgn: toPgn(this.game), orientation: s.user, opp: `${this.coach.name} (${s.cfg.elo})`, res: draw ? 'draw' : won ? 'win' : 'loss', base: s.base, kind: s.cfg.help ? 'coach' : 'bot', time: Date.now() });
       writeJson(FINISHED, list.slice(0, 100));
     }
     s.notes = { move: s.notes.move, hello: draw ? this.coach.draw : won ? this.coach.win : this.coach.loss };
@@ -507,18 +553,7 @@ export class Play {
     const { hints, undos } = this.s;
     const a = this.aids;
     if (a.suggest || a.lines || hints + undos >= 4) return 1;
-    return hints + undos || a.feedback || a.tips || a.threats || a.evalbar ? 2 : 3;
-  }
-
-  _pgn() {
-    const c = new Chess();
-    for (const [k, v] of Object.entries(this.game.headers)) c.setHeader(k, v);
-    this.game.moves.forEach((m, i) => {
-      c.move(m.san);
-      const t = this.game.clocks?.[i];
-      if (t != null) c.setComment(`[%clk ${Math.floor(t / 3600)}:${String(Math.floor((t % 3600) / 60)).padStart(2, '0')}:${(t % 60).toFixed(1).padStart(4, '0')}]`);
-    });
-    return c.pgn();
+    return hints + undos || a.feedback || a.advice || a.tips || a.threats || a.evalbar ? 2 : 3;
   }
 
   // ---------------------------------------------------------------- drawing
@@ -538,7 +573,7 @@ export class Play {
     const note = s.notes.move;
     if (note && note.k === k) {
       const c = CLASSES[note.cls];
-      opts.badge = { sq: last.to, sym: c.sym, color: c.color, label: c.label };
+      if (note.rated) opts.badge = { sq: last.to, sym: c.sym, color: c.color, label: c.label };
       if (note.arrow) opts.arrows.push({ from: note.arrow.slice(0, 2), to: note.arrow.slice(2, 4), color: '#81b64c' });
     }
     if (s.phase !== 'user') return opts;
@@ -569,7 +604,11 @@ export class Play {
     }
     if (n.hello) p(n.hello);
     if (s.phase === 'judging') body += '<p class="muted"><span class="spinner"></span> Looking at your move…</p>';
-    if (n.move) body += `<p>${badge(n.move.cls)}<b>${esc(n.move.title)}.</b> ${esc(n.move.opener)}</p><ul>${n.move.points.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`;
+    const list = (items) => (items.length ? `<ul>${items.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '');
+    const m = n.move;
+    // a paused game always says why it stopped, even with ratings switched off
+    if (m && (m.rated || s.phase === 'paused')) body += `<p>${badge(m.cls)}<b>${esc(m.title)}.</b> ${esc(m.opener)}</p>${list(m.points)}`;
+    if (m?.advice.length) body += `<p class="muted small">Suggestions</p>${list(m.advice)}`;
     if (n.bot) p(n.bot, 'bot');
     if (n.tip && s.phase === 'user') p(n.tip, 'tip');
     if (s.threat) p(s.threat.text, 'threat');
@@ -578,21 +617,23 @@ export class Play {
       if (!h) body += '<p class="muted"><span class="spinner"></span> Thinking of a hint…</p>';
       else [h.goal, h.piece.text, h.move.text].slice(0, s.hint).forEach((t) => p(t, 'tip'));
     }
+    const more = this._details();
     if (!body) p(s.phase === 'bot' ? 'Thinking…' : 'Your move.', 'muted');
 
     const btn = (act, label, cls = '', off = false) => `<button class="btn ${cls}" data-act="${act}"${off ? ' disabled' : ''}>${label}</button>`;
     let buttons = '';
     if (s.phase === 'over') buttons = btn('review', 'Review game', 'primary') + btn('rematch', 'Rematch') + btn('new', 'New game');
-    else if (s.phase === 'paused') buttons = btn('undo', 'Try again', 'primary') + btn('reveal', 'Show best move', '', !!n.move?.arrow) + btn('on', 'Play on');
+    else if (s.phase === 'paused') buttons = btn('undo', 'Try again', 'primary') + btn('reveal', 'Show best move', '', !!n.move?.arrow) + btn('on', 'Play on') + btn('explore', 'Explore lines');
     else {
       if (help) {
         buttons += btn('hint', ['Hint', 'Which piece?', 'Show the move', 'Hint'][s.hint], '', s.phase !== 'user' || s.hint >= 3);
         buttons += btn('threat', 'What are you threatening?', '', s.phase !== 'user' || !!s.threat);
-        buttons += btn('undo', 'Take back', '', this.game.moves.length < (s.chess.turn() === s.user ? 2 : 1));
+        buttons += btn('undo', 'Take back', '', this.game.moves.length - s.base < (s.chess.turn() === s.user ? 2 : 1));
       }
-      buttons += btn('resign', 'Resign');
+      buttons += btn('explore', 'Explore lines', '', !this.canExplore) + btn('resign', 'Resign');
     }
-    const open = el.querySelector('details')?.open;
+    const open = el.querySelector('.aids')?.open;
+    const moreOpen = el.querySelector('.more')?.open;
     const toggles = help && s.phase !== 'over'
       ? `<details class="aids"${open ? ' open' : ''}><summary>Help settings</summary>${Object.entries(AIDS).map(([k, [label, info]]) => `<label title="${esc(info)}"><input type="checkbox" data-aid="${k}"${s.cfg.aids[k] ? ' checked' : ''}> ${label}</label>`).join('')}</details>`
       : '';
@@ -600,29 +641,41 @@ export class Play {
       <div class="coach-head"><span class="avatar" style="background:${c.color}"><img alt="" src="pieces/cburnett/${c.piece}.svg"></span>
         <div><b>${esc(c.name)}</b><div class="muted small">rated about ${s.cfg.elo} · ${levelName(s.cfg.elo)}</div></div></div>
       <div class="bubble" aria-live="polite">${body}</div>
+      ${more ? `<details class="more"${moreOpen ? ' open' : ''}><summary>More detail</summary>${more}</details>` : ''}
       <div class="coach-btns">${buttons}</div>${toggles}`;
     if (el.dataset.html === html && el.firstElementChild?.className === 'coach-head') return; // keep focus and hover when nothing changed
     el.innerHTML = html;
     el.dataset.html = html;
     const acts = {
-      hint: () => this.hint(), threat: () => this.showThreat(), undo: () => this.takeBack(), on: () => this.playOn(), reveal: () => this.reveal(),
+      hint: () => this.hint(), threat: () => this.showThreat(), undo: () => this.takeBack(), explore: () => this.explore(), on: () => this.playOn(), reveal: () => this.reveal(),
       resign: () => confirm('Resign this game?') && this.resign(),
-      review: () => this.app.review(), rematch: () => this.start(s.cfg), new: () => this.app.openSetup(),
+      review: () => this.app.review(), rematch: () => this.app.okToLeave() && this.start(s.cfg), new: () => this.app.openSetup(),
     };
     el.querySelectorAll('[data-act]').forEach((b) => b.addEventListener('click', acts[b.dataset.act]));
     el.querySelectorAll('[data-aid]').forEach((b) => b.addEventListener('change', () => this.setAid(b.dataset.aid, b.checked)));
   }
 
+  /** The lines behind the coach's comment and an overview of the board, following the help settings. */
+  _details() {
+    const s = this.s;
+    const { feedback, advice, threats } = this.aids;
+    if (!feedback && !advice) return '';
+    const rows = (list) => `<dl>${list.map((r) => `<dt>${esc(r.label)}</dt><dd>${esc(r.text)}</dd>`).join('')}</dl>`;
+    const note = s.notes.move;
+    let html = '';
+    if (note) {
+      const { moves, fens } = this.game;
+      const all = moveDetails({ fenBefore: fens[note.k], move: moves[note.k], rec: note.rec, threat: note.rec.threat, prevented: note.rec.prevented });
+      // better moves only as suggestions, and never while the user may still try again
+      const mayTell = note.arrow || (advice && s.phase !== 'paused');
+      const list = all.filter((r) => (r.spoiler ? mayTell : feedback));
+      if (list.length) html += `<h4>Your move ${esc(moves[note.k].san)}</h4>${rows(list)}`;
+    }
+    if (s.overview?.fen !== this.fen || s.overview.threats !== threats) s.overview = { fen: this.fen, threats, rows: positionOverview(this.fen, s.user, { danger: !!threats }) };
+    return `${html}<h4>The position now</h4>${rows(s.overview.rows)}`;
+  }
+
   _speak(text, queue = false) {
-    const synth = self.speechSynthesis;
-    if (!synth || !this.aids.voice || !text) return;
-    if (!queue) synth.cancel();
-    const u = new SpeechSynthesisUtterance(speakable(text));
-    const voices = synth.getVoices().filter((v) => v.lang.startsWith('en') && v.localService);
-    if (voices.length) u.voice = voices[Object.values(COACHES).indexOf(this.coach) % voices.length];
-    u.lang = u.voice?.lang || 'en-US';
-    u.pitch = this.coach.pitch;
-    u.rate = this.coach.rate;
-    synth.speak(u);
+    if (this.aids.voice) say(text, queue);
   }
 }
