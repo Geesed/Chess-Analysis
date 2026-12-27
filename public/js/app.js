@@ -18,6 +18,7 @@ import { voices, chooseVoice, chosenVoice, setVoice, say } from './voice.js';
 import { ReportScreen } from './reportui.js';
 import { parseClocks, timeSpent as spentOnMove } from './clocks.js';
 import { setupOffline, saveForOffline } from './pwa.js';
+import { setupMobile, showInList, isTouch } from './mobile.js';
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
@@ -584,7 +585,7 @@ function renderEvalBar() {
   const fill = $('#evalbar .white');
   const flipped = board.orientation === 'b';
   $('#evalbar').classList.toggle('flipped', flipped);
-  fill.style.height = wp + '%';
+  fill.style.setProperty('--white', wp + '%'); // the height, or on a phone the width
   const txt = ev ? formatEval(ev).replace('+', '').replace('−', '') : '';
   const label = $('#evalbar .label');
   label.textContent = txt;
@@ -635,7 +636,7 @@ function renderExplanation() {
   }
   if (!cur.move) {
     if (explorer.on) return (el.innerHTML = explorer.introHtml());
-    el.innerHTML = `<div class="ex-empty">Starting position. Use → or click a move to step through the game.</div>`;
+    el.innerHTML = `<div class="ex-empty">Starting position. Use ${isTouch() ? '▶' : '→'} or ${isTouch() ? 'tap' : 'click'} a move to step through the game.</div>`;
     return;
   }
   if (!cur.rec) {
@@ -703,7 +704,7 @@ function renderVarBar() {
   $('#var-title').textContent = play.exploring ? 'Exploring' : explorer.on ? 'Preview' : 'Side line';
   $('#var-keep').hidden = !v;
   $('#var-keep').textContent = explorer.on ? 'Keep this line' : 'Add to notes';
-  $('#var-exit').textContent = explorer.on ? 'Back (Esc)' : 'Back to game (Esc)';
+  $('#var-exit').innerHTML = `${explorer.on ? 'Back' : 'Back to game'}<span class="keys"> (Esc)</span>`;
   $('#varmoves').innerHTML = '';
   if (!v && play.exploring) {
     bar.hidden = false;
@@ -790,7 +791,7 @@ function renderMoveList() {
   }
   el.innerHTML = html;
   el.querySelectorAll('.mv[data-ply]').forEach((n) => n.addEventListener('click', () => goto(+n.dataset.ply)));
-  el.querySelector('.mv.cur')?.scrollIntoView({ block: 'nearest' });
+  showInList(el, el.querySelector('.mv.cur'));
 }
 
 function renderGraph() {
@@ -943,7 +944,7 @@ function setupPlayDialog() {
     $('#voice-choice').innerHTML = best || list.length ? `<option value="">Best on this device${best ? ` (${esc(best.name)})` : ''}</option>${list.map((v) => `<option value="${esc(v.voiceURI)}">${esc(v.name)} · ${esc(v.lang)}${v.localService ? '' : ' · online'}</option>`).join('')}` : '<option value="">No usable voice found</option>';
     $('#voice-choice').value = list.some((v) => v.voiceURI === chosenVoice()) ? chosenVoice() : '';
     $('#voice-try').disabled = !list.length;
-    $('#voice-hint').textContent = `${/Mac/.test(navigator.userAgent) ? 'For a more natural voice, download one marked Premium or Enhanced in System Settings → Accessibility → Read & Speak (Spoken Content on older systems) → System voice, then restart the browser.' : 'More natural voices can be added in your system’s speech settings.'}${list.some((v) => !v.localService) ? ' Voices marked online send the text to the browser’s maker to be spoken.' : ''}`;
+    $('#voice-hint').textContent = `${/iPhone|iPad|iPod/.test(navigator.userAgent) ? 'For a more natural voice, download one marked Premium or Enhanced in Settings → Accessibility → Read & Speak (Spoken Content on older systems) → Voices, then restart the app.' : /Mac/.test(navigator.userAgent) ? 'For a more natural voice, download one marked Premium or Enhanced in System Settings → Accessibility → Read & Speak (Spoken Content on older systems) → System voice, then restart the browser.' : 'More natural voices can be added in your system’s speech settings.'}${list.some((v) => !v.localService) ? ' Voices marked online send the text to the browser’s maker to be spoken.' : ''}`;
   };
   showVoices();
   self.speechSynthesis?.addEventListener?.('voiceschanged', showVoices); // browsers load them late
@@ -1229,11 +1230,27 @@ function setupUi() {
   });
 }
 
+/** Is something running that stops when a phone turns its screen off? */
+let touched = 0;
+document.addEventListener('pointerdown', () => (touched = Date.now()), true);
+const busy = () => !!report.run || state.analysing || (play.on && play.s.phase !== 'over' && Date.now() - touched < 5 * 60e3);
+
 async function main() {
   setupUi();
+  setupMobile({ fen: () => board.fen, busy });
+  const status = (text, short = text) => {
+    $('#engine-status').textContent = text;
+    $('#install-status').textContent = short;
+  };
   board.set(new Chess().fen());
-  $('#engine-status').textContent = 'Loading engine…';
-  await setupOffline();
+  status('Loading engine…');
+  await setupOffline({
+    idle: () => !state.game && !document.querySelector('dialog[open]'),
+    offer: (restart) => {
+      $('#update').hidden = false;
+      $('#update').onclick = restart;
+    },
+  });
   try {
     state.book = await (await fetch('data/openings.json')).json();
   } catch (e) {
@@ -1242,11 +1259,11 @@ async function main() {
   try {
     await engine.init();
     const label = `${engine.name} · ${engine.threads} thread${engine.threads > 1 ? 's' : ''}`;
-    $('#engine-status').textContent = label;
+    status(label);
     // the report uses the small engine, also for games against the bot when offline
-    saveForOffline([...new Set([...engine.files, FALLBACK_ENGINE.js, ...FALLBACK_ENGINE.wasm])], (s) => ($('#engine-status').textContent = `${label} · ${s}`));
+    saveForOffline([...new Set([...engine.files, FALLBACK_ENGINE.js, ...FALLBACK_ENGINE.wasm])], (s) => status(`${label} · ${s}`, s[0].toUpperCase() + s.slice(1)));
   } catch (e) {
-    $('#engine-status').textContent = 'Engine failed to load: ' + e.message;
+    status('Engine failed to load: ' + e.message);
   }
   // ?pgn=... for quick testing / sharing
   const q = new URLSearchParams(location.search).get('pgn');

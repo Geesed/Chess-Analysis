@@ -1,4 +1,5 @@
 // The notes card, bookmarks and the library of saved games. Everything is stored in this browser.
+import { shareFile } from './mobile.js';
 import { Chess, formatLine, pvMoves } from './chessutil.js';
 import { startFen } from './startpos.js';
 import { NAGS, countNotes, isEmptyNote, toPgn } from './notes.js';
@@ -28,10 +29,13 @@ function write(key, list) {
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 const day = (t) => new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 
-function download(name, text) {
+async function download(title, text) {
+  const name = `${title.replace(/[^\p{L}\p{N} _-]+/gu, '').trim().slice(0, 60) || 'game'}.pgn`;
+  const type = 'application/x-chess-pgn';
+  if (await shareFile(name, text, type)) return;
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([text], { type: 'application/x-chess-pgn' }));
-  a.download = `${name.replace(/[^\p{L}\p{N} _-]+/gu, '').trim().slice(0, 60) || 'game'}.pgn`;
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
@@ -93,6 +97,13 @@ export class Notebook {
     this.render();
   }
 
+  /** Draw with a finger, in this colour (null: moves pieces again). */
+  _draw(ink) {
+    this.app.board.setInk(ink);
+    document.querySelectorAll('#draw [data-ink]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.ink === ink));
+    $('#draw-hint').textContent = ink ? 'Drag to draw an arrow, tap to mark a square. Tap the colour again to stop.' : 'Pick a colour to draw arrows and mark squares on the board.';
+  }
+
   addLine() {
     const v = this.app.state.variation;
     if (!v) return;
@@ -109,6 +120,7 @@ export class Notebook {
     const show = !!this.game && !state.variation && !this.app.puzzling();
     card.hidden = !show;
     this.renderStar();
+    if (!show || !card.open) this._draw(null);
     if (!show) return;
     const n = this.note() || {};
     const p = state.ply;
@@ -363,7 +375,14 @@ export class Notebook {
     $('#var-keep').addEventListener('click', () => this.addLine());
     const card = $('#notes');
     card.open = localStorage.getItem('notesOpen') !== '0';
-    card.addEventListener('toggle', () => localStorage.setItem('notesOpen', card.open ? '1' : '0'));
+    card.addEventListener('toggle', () => {
+      localStorage.setItem('notesOpen', card.open ? '1' : '0');
+      if (!card.open) this._draw(null);
+    });
+    $('#draw').addEventListener('click', (e) => {
+      const { ink } = e.target.dataset;
+      if (ink) this._draw(this.app.board.ink === ink ? null : ink);
+    });
 
     $('#bookmark').addEventListener('click', () => this.askBookmark());
     $('#bookmark-form').addEventListener('submit', () => this._saveBookmark()); // method=dialog closes it

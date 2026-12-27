@@ -18,6 +18,7 @@ A chess.com-style game review that runs entirely on your machine. No accounts, n
 - Accuracy per player, eval bar, eval graph, best-move arrows
 - Game clocks: remaining time for both players, time spent per move, and a note on rushed mistakes (from the PGN clock data chess.com and lichess include)
 - Material tracker: captured pieces and the material lead next to each player (hover for piece values)
+- **Phones and tablets**: a layout for small screens upright or on their side, moving and drawing by touch, installable, and fully offline
 - 9 piece styles + Unicode, 5 board colours
 - Load games by **chess.com or lichess username**, paste any PGN/FEN, or reopen your bot games, bookmarks and saved games
 - Move pieces on the board to try your own ideas: your move gets classified and explained too
@@ -48,9 +49,19 @@ Fetching new games from chess.com or lichess still needs internet. The last list
 
 Computers use the full engine (about 80 MB saved once). Phones and tablets use the 7 MB lite engine. Another 7 MB engine is saved for the report.
 
-### Put it online (for phones)
+## On a phone or tablet
 
-Phones need the app served over HTTPS. `.github/workflows/pages.yml` publishes it to GitHub Pages on each push to `main`, after you set **Settings → Pages → Source** to **GitHub Actions**. `npm run build` makes the same static site in `dist/` for any other host.
+Phones only allow offline apps from a secure (HTTPS) address, so the app has to be online somewhere once. `.github/workflows/pages.yml` publishes it to GitHub Pages on each push to `main`, after you set **Settings → Pages → Source** to **GitHub Actions**. `npm run build` makes the same static site in `dist/` for any other host.
+
+1. Open the site on the phone and add it to the home screen as above.
+2. Open it from the home screen while online, and wait for **ready offline ✓** at the bottom. That is about 20 MB.
+3. From then on it needs no internet. When a new version is out, it is fetched in the background and used the next time you start the app, or at once if you press **Update ready**.
+
+- The buttons to step through a game are at the bottom, everything else is under ☰.
+- To draw, open the notes under the board, pick a colour, then drag for an arrow or tap a square to mark it.
+- **Download PGN** opens the share sheet.
+- Games, bookmarks and progress are kept on each device separately. On an iPhone the app on the home screen is also separate from Safari.
+- If a phone can't run the multi-threaded engine, the app switches to a single-threaded one.
 
 ## Using it
 
@@ -134,7 +145,8 @@ From 1320 up, the bot uses Stockfish's own strength limiter. Stockfish can't go 
 | File | Role |
 | --- | --- |
 | `server.js` | Zero-dependency local static server. Sends the cross-origin-isolation headers the multi-threaded engine needs |
-| `public/sw.js`, `public/js/pwa.js` | Offline support and installing |
+| `public/sw.js`, `public/js/pwa.js` | Offline support and updates. `scripts/build-site.mjs` numbers each build, so phones notice a new one |
+| `public/js/mobile.js` | Phones: the menu, layout, sharing, installing, keeping the screen on |
 | `public/js/engine.js` | UCI wrapper around the Stockfish web worker |
 | `public/js/analyzer.js` | Converts evals to win probability and classifies moves (win-% loss thresholds, sacrifice detection for Brilliant, only-move detection for Great) |
 | `public/js/chessutil.js` | Chess heuristics: static exchange evaluation, hanging pieces, forks, pins, discovered checks, threats, material outcome of a line |

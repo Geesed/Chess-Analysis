@@ -1,4 +1,5 @@
 // The report screen: fetching a player's games, analysing them on several engines at once, and showing what comes out.
+import { isPhone } from './engine.js';
 import { aggregate, VERSION } from './report.js';
 import { finishedGames } from './play.js';
 
@@ -157,8 +158,7 @@ export class ReportScreen {
         else queue.push(m);
       }
       // one game per engine, each on a single thread: much faster than one engine with many
-      const phone = /Android|iPhone|iPad|iPod/.test(navigator.userAgent);
-      const size = Math.max(1, Math.min(queue.length, phone ? 2 : 6, (navigator.hardwareConcurrency || 4) - 1));
+      const size = Math.max(1, Math.min(queue.length, isPhone() ? 2 : 6, (navigator.hardwareConcurrency || 4) - 1));
       const work = async () => {
         const analyst = new Analyst(this.app.state.book, depth);
         run.team.push(analyst);

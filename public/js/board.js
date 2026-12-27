@@ -44,6 +44,13 @@ export class Board {
     }
     window.addEventListener('pointerup', (e) => this._up(e));
     window.addEventListener('pointermove', (e) => this._dragMove(e));
+    window.addEventListener('pointercancel', () => this._cancel()); // the phone took over the touch
+  }
+
+  /** Draw with every press instead of moving pieces, in this colour; null to stop. */
+  setInk(color) {
+    this.ink = color;
+    this.el.classList.toggle('inking', !!color);
   }
 
   setPieceSet(name) {
@@ -143,6 +150,7 @@ export class Board {
   _drawArrows() {
     const arrows = [
       ...(this.opts.arrows || []),
+      ...(this.rdrag?.to ? [{ from: this.rdrag.from, to: this.rdrag.to, color: MARK[this.rdrag.color].arrow, opacity: 0.5 }] : []),
       ...[...this.marks.arrows].map(([k, c]) => ({ from: k.slice(0, 2), to: k.slice(2, 4), color: MARK[c].arrow, opacity: 0.9 })),
     ];
     let html = '<defs>';
@@ -169,9 +177,10 @@ export class Board {
   // ---------------------------------------------------------------- input
   _down(e, sq) {
     e.preventDefault();
-    if (e.button === 2) {
+    if (!e.isPrimary) return; // a second finger
+    if (e.button === 2 || (this.ink && e.button === 0)) {
       // start an annotation (square mark or arrow)
-      this.rdrag = { from: sq, color: markColor(e) };
+      this.rdrag = { from: sq, color: e.button === 2 ? markColor(e) : this.ink };
       return;
     }
     if (e.button !== 0) return;
@@ -203,20 +212,55 @@ export class Board {
     }
   }
 
+  _squareAt(e) {
+    const t = document.elementsFromPoint(e.clientX, e.clientY).find((n) => n.classList?.contains('sq'));
+    return t && this.el.contains(t) ? t : null;
+  }
+
   _dragMove(e) {
+    if (!e.isPrimary) return;
+    if (this.rdrag) {
+      const to = this._squareAt(e)?.dataset.sq;
+      const was = this.rdrag.to;
+      this.rdrag.to = to === this.rdrag.from ? null : to;
+      if (this.rdrag.to !== was) this._drawArrows();
+      return;
+    }
     if (!this.drag) return;
     const dx = e.clientX - this.drag.startX;
     const dy = e.clientY - this.drag.startY;
-    this.drag.el.style.transform = `translate(${dx}px, ${dy}px)`;
+    const touch = e.pointerType === 'touch';
+    if (touch && !this.drag.moved && Math.hypot(dx, dy) < 6) return; // a tap is never quite still
+    this.drag.moved = true;
+    // under a finger, show the piece larger and above it, and mark the square it would land on
+    this.drag.el.style.transform = touch ? `translate(${dx}px, ${dy - this.el.clientHeight / 10}px) scale(1.6)` : `translate(${dx}px, ${dy}px)`;
     this.drag.el.classList.add('dragging');
+    if (touch) this._over(this._squareAt(e));
+  }
+
+  _over(cell) {
+    if (this.over === cell) return;
+    this.over?.classList.remove('over');
+    cell?.classList.add('over');
+    this.over = cell;
+  }
+
+  _cancel() {
+    this._over(null);
+    if (!this.drag && !this.rdrag) return;
+    this.drag = null;
+    this.rdrag = null;
+    this.render();
   }
 
   _up(e) {
+    if (!e.isPrimary) return;
+    this._over(null);
     if (this.rdrag) {
       const r = this.rdrag;
       this.rdrag = null;
-      const t = document.elementsFromPoint(e.clientX, e.clientY).find((n) => n.classList && n.classList.contains('sq'));
-      if (!t || !this.el.contains(t)) return;
+      const t = this._squareAt(e);
+      if (!t) return this._drawArrows();
       const to = t.dataset.sq;
       const map = to === r.from ? this.marks.squares : this.marks.arrows;
       const key = to === r.from ? to : r.from + to;
@@ -232,7 +276,7 @@ export class Board {
     drag.el.style.transform = '';
     drag.el.classList.remove('dragging');
     this.render();
-    const target = document.elementsFromPoint(e.clientX, e.clientY).find((n) => n.classList && n.classList.contains('sq'));
+    const target = this._squareAt(e);
     if (!target || target.dataset.sq === drag.from) return;
     const chess = new Chess(this.fen);
     const legal = chess.moves({ square: drag.from, verbose: true }).find((m) => m.to === target.dataset.sq);

@@ -18,7 +18,7 @@ export const FALLBACK_ENGINE = {
 };
 
 // iPads report themselves as Macs, hence the touch check
-const isPhone = () => /Android|iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+export const isPhone = () => /Android|iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 
 export class Engine {
   /** lite: the small single-threaded build, for running several at once */
@@ -33,15 +33,33 @@ export class Engine {
   }
 
   async init() {
-    const canThread = !this.lite && typeof SharedArrayBuffer !== 'undefined' && self.crossOriginIsolated;
     const phone = isPhone();
-    const build = !canThread ? FALLBACK_ENGINE : phone ? PHONE_ENGINE : FULL_ENGINE;
+    const canThread = !this.lite && typeof SharedArrayBuffer !== 'undefined' && self.crossOriginIsolated && !(phone && localStorage.getItem('engine:single'));
+    if (!canThread) return this._boot(FALLBACK_ENGINE, false, phone);
+    try {
+      return await this._boot(phone ? PHONE_ENGINE : FULL_ENGINE, true, phone);
+    } catch (e) {
+      // Some phones refuse the shared memory that threads need: use the small engine, now and next time.
+      console.info('Threads are not available, using the single-threaded engine', e);
+      this.quit();
+      this.listeners.clear();
+      await this._boot(FALLBACK_ENGINE, false, phone);
+      if (phone && e.crashed) localStorage.setItem('engine:single', '1');
+      return this;
+    }
+  }
+
+  async _boot(build, canThread, phone) {
     this.files = [build.js, ...build.wasm];
     this.worker = new Worker(new URL(`../${build.js}`, import.meta.url)); // also right when this runs inside a worker
-    const failed = new Promise((_, reject) => (this.worker.onerror = (e) => {
-      console.error('Engine worker error', e);
-      reject(new Error('The engine could not be loaded.'));
-    }));
+    const failed = new Promise((_, reject) => {
+      this.worker.onerror = (e) => {
+        console.warn('Engine worker error', e.message);
+        reject(Object.assign(new Error('The engine could not be loaded.'), { crashed: true }));
+      };
+      // an engine that can't get its memory may also just stay silent
+      if (canThread && phone) setTimeout(() => reject(new Error('The engine did not answer.')), 40000);
+    });
     failed.catch(() => {});
     this.worker.onmessage = (e) => {
       const line = typeof e.data === 'string' ? e.data : String(e.data);
@@ -61,7 +79,7 @@ export class Engine {
       this.send(`setoption name Hash value ${this.lite ? 16 : 32}`);
       this.threads = 1;
     }
-    await this.ready();
+    await Promise.race([this.ready(), failed]);
     this._start();
     return this;
   }

@@ -1,7 +1,10 @@
 {
   "name": "Game Review",
   "short_name": "Game Review",
+  "lang": "en",
+  "categories": ["games", "education"],
   "description": "Free chess game review that works offline",
+  "id": "./",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

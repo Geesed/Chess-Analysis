@@ -1,5 +1,6 @@
 // The explore board: move both sides freely from the starting position (or any other). Every line tried is kept,
 // moves are rated and explained, and the engine and the opening database look on.
+import { showInList } from './mobile.js';
 import { Chess, formatLine } from './chessutil.js';
 import { evaluateMove } from './analyzer.js';
 import { bookAt, openingName } from './opening.js';
@@ -324,7 +325,7 @@ export class Explorer {
     flush();
     el.innerHTML = html || '<div class="muted small">No moves yet.</div>';
     el.querySelectorAll('[data-node]').forEach((s) => s.addEventListener('click', () => this._goto(nodes[+s.dataset.node])));
-    el.querySelector('.mv.cur')?.scrollIntoView({ block: 'nearest' });
+    showInList(el, el.querySelector('.mv.cur'));
     $('#free-bar').innerHTML =
       (cur?.move && this.offMain ? btn('main', 'Make this the main line') : '') + (cur?.move ? btn('cut', 'Delete from here', 'Remove this move and all that follow it') : '') +
       btn('pgn', 'Copy PGN') + btn('fen', 'Copy FEN') + btn('setup', 'Set up a position') + btn('new', 'New board');

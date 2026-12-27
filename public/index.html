@@ -2,18 +2,25 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-visual" />
   <title>Game Review</title>
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>♞</text></svg>" />
   <link rel="stylesheet" href="css/style.css" />
   <link rel="manifest" href="manifest.webmanifest" />
-  <link rel="apple-touch-icon" href="icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="icons/icon-180.png" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="Game Review" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black" />
+  <meta name="format-detection" content="telephone=no" />
   <meta name="theme-color" content="#1f1e1b" />
 </head>
 <body>
   <header class="topbar">
     <div class="brand">♞ Game Review</div>
-    <div class="top-actions">
+    <button class="btn small primary" id="update" title="Restarts the app to use the new version" hidden>Update ready</button>
+    <button class="btn icon" id="menu-btn" aria-label="Menu" aria-expanded="false" aria-controls="menu">☰</button>
+    <div class="top-actions" id="menu">
       <label class="ctl review-only">Depth
         <select id="depth">
           <option value="12">12 · fast</option>
@@ -62,6 +69,7 @@
       <p>Stockfish 17.1 runs entirely in your browser. Every move gets classified — Brilliant, Best, Mistake, Blunder… — with a plain-English explanation of <em>why</em>.</p>
       <div class="empty-btns"><button class="btn primary big" data-open-import>Load a game</button><button class="btn big" data-open-play>Play the coach</button><button class="btn big" data-open-explorer>Explore</button><button class="btn big" data-open-openings>Openings</button><button class="btn big" data-open-puzzles>Puzzles</button><button class="btn big" data-open-report>My mistakes</button></div>
       <p class="muted small">Paste a PGN, or pull your recent games from chess.com or lichess by username. Or play a bot at any level from 250 to 3200, with a coach talking you through it.</p>
+      <div id="install" class="card install" hidden><b>Use it as an app, offline</b><p></p><button class="btn primary" hidden>Install</button><div class="muted small" id="install-status" role="status"></div></div>
     </div>
   </main>
 
@@ -74,6 +82,7 @@
       </div>
       <div class="player" id="player-bottom"></div>
       <div class="controls">
+        <div class="nav-btns">
         <button class="btn icon" id="first" title="Start (↑)">⏮</button>
         <button class="btn icon review-only" id="key-prev" title="Previous key moment">⟪</button>
         <button class="btn icon" id="prev" title="Back (←)">◀</button>
@@ -82,11 +91,12 @@
         <button class="btn icon" id="last" title="End (↓)">⏭</button>
         <button class="btn icon" id="flip" title="Flip board (F)">⇅</button>
         <button class="btn icon" id="bookmark">☆</button>
+        </div>
         <button class="btn review-only" id="play-here" title="Play this position against the bot">Play from here</button>
         <button class="btn play-only" id="explore" title="Try out moves for both sides. Your game waits, clock included">Explore</button>
       </div>
       <svg id="graph" class="review-only" preserveAspectRatio="none"></svg>
-      <div class="progress review-only"><div id="progress"></div></div>
+      <div class="progress review-only" id="graph-bar"><div id="progress"></div></div>
       <div class="muted small review-only" id="progress-text"></div>
     </section>
 
@@ -94,7 +104,7 @@
       <div class="meta-row"><div class="meta muted small" id="game-meta"></div><button class="btn small" id="study-opening" title="See what is usually played here, and learn it" hidden>Study this opening</button></div>
       <div id="explain" class="card explain"></div>
       <div id="varbar" class="card varbar" hidden>
-        <div class="var-head"><span id="var-title"></span><span class="var-btns"><button class="btn small" id="var-keep" title="Keep this line with your notes on the game">Add to notes</button><button class="btn small" id="var-exit">Back to game (Esc)</button></span></div>
+        <div class="var-head"><span id="var-title"></span><span class="var-btns"><button class="btn small" id="var-keep" title="Keep this line with your notes on the game">Add to notes</button><button class="btn small" id="var-exit">Back to game<span class="keys"> (Esc)</span></button></span></div>
         <div id="varmoves"></div>
       </div>
       <div id="book" class="card" hidden></div>
@@ -103,7 +113,8 @@
         <textarea id="note-text" rows="3" placeholder="What do you want to remember about this position?" aria-label="Your notes on this position"></textarea>
         <div id="nags" class="nags"></div>
         <div id="note-lines"></div>
-        <div class="muted small">Right-click and drag on the board to draw arrows; right-click a square to mark it. Hold Shift, Ctrl or Alt for other colours.</div>
+        <div id="draw" class="draw touch-only"><button class="ink" data-ink="red" aria-label="Draw in red" aria-pressed="false"></button><button class="ink" data-ink="green" aria-label="Draw in green" aria-pressed="false"></button><button class="ink" data-ink="blue" aria-label="Draw in blue" aria-pressed="false"></button><button class="ink" data-ink="yellow" aria-label="Draw in yellow" aria-pressed="false"></button><span class="muted small" id="draw-hint">Pick a colour to draw arrows and mark squares on the board.</span></div>
+        <div class="muted small mouse-only">Right-click and drag on the board to draw arrows; right-click a square to mark it. Hold Shift, Ctrl or Alt for other colours.</div>
         <div class="notes-foot"><button class="btn small primary" id="save-game"></button><button class="btn small" id="clear-marks">Clear drawings</button><span class="muted small" id="note-status"></span></div>
       </details>
       <div id="lines" class="lines"></div>
@@ -202,7 +213,7 @@
         <div id="editor-board" class="editor-board"></div>
         <div class="editor-side">
           <div id="editor-tools" class="editor-tools"></div>
-          <div class="muted small">Pick a piece and click squares to place it. With Move, drag pieces around, or off the board to remove them.</div>
+          <div class="muted small">Pick a piece, then press squares to place it. With Move, drag pieces around, or off the board to remove them.</div>
           <div class="row"><button type="button" class="btn small" id="editor-reset">Starting position</button><button type="button" class="btn small" id="editor-clear">Clear board</button></div>
           <label class="field"><span>To move</span><select name="turn"><option value="w">White</option><option value="b">Black</option></select></label>
           <fieldset class="castles"><legend>Can still castle</legend>
