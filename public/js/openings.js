@@ -6,8 +6,9 @@ import { facts, planFor } from './position.js';
 import { bookLength, epd, openingName } from './opening.js';
 import { INFO, PICKS, SYSTEMS, guideFor, infoFor } from './openinginfo.js';
 import { branchOf, familyOf, folders } from './families.js';
+import { BUNDLES } from './bundles.js';
 import { breakText, goalNow, pawnBreaks, tension, reasonHolds } from './midgame.js';
-import { Tree, FEW, SOUND, buildLines, cardKey, grade, pickNext, progress, scoreOf, trouble } from './repertoire.js';
+import { Tree, FEW, SOUND, buildLines, buildSet, cardKey, grade, pickNext, progress, scoreOf, trouble } from './repertoire.js';
 
 const $ = (s) => document.querySelector(s);
 const STORE = 'openings';
@@ -15,6 +16,9 @@ const STEP = 10; // lines a course starts with, and grows by
 const MOST = 100;
 const LENGTHS = { 16: 'Short: 8 moves', 24: 'Normal: 12 moves', 36: 'Deep: 18 moves' };
 const LENGTH = 24;
+// a set is a course made of many openings: a whole folder, or a bundle
+const SET = { step: 20, start: 24, most: 200, length: 16 };
+const titleOf = (c) => (c.set?.startsWith('folder:') ? `${c.name}: all variations` : c.name);
 const CODE = / \([A-E]\d\d\)$/;
 const bare = (san) => san.replace(/[+#]/g, '');
 const START = new Chess().fen();
@@ -68,7 +72,7 @@ export class Openings {
     } catch {
       // start afresh
     }
-    // courses: [{ name, color, root: "e4 e5 ...", size, plies, system }], cards: see repertoire.js, prefs: { w: { epd: san }, b }
+    // courses: [{ name, color, root: "e4 e5 ...", size, plies, system }], or with set: 'folder:<key>' | 'bundle:<id>' instead of root; cards: see repertoire.js, prefs: { w: { epd: san }, b }
     this.data = { courses: [], cards: {}, ...saved, prefs: { w: {}, b: {}, ...saved.prefs } };
     this._wire();
   }
@@ -144,7 +148,44 @@ export class Openings {
     this._save();
   }
 
+  /** The openings in a set: { name, items, strict (the main opening's moves), about }, or null if it no longer exists. */
+  _members(set) {
+    const [kind, key] = [set.slice(0, set.indexOf(':')), set.slice(set.indexOf(':') + 1)];
+    const families = this.kinds.flatMap((k) => k.families);
+    if (kind === 'bundle') {
+      const b = BUNDLES.find((x) => x.id === key);
+      if (!b) return null;
+      const items = b.members.map((m) => families.find((f) => f.name === m)?.main || this.names.filter((o) => o.name === m).sort((x, y) => y.n - x.n)[0]).filter(Boolean);
+      return { name: b.name, about: b.about, color: b.color, items };
+    }
+    const [family, branch] = key.split('|');
+    const f = families.find((x) => x.name === family);
+    const items = branch ? f?.branches.find((b) => b.name === branch)?.items : f?.items;
+    if (!items) return null;
+    const main = branch ? [...items].sort((a, b) => a.sans.length - b.sans.length || b.n - a.n)[0] : f.main;
+    return { name: branch ? main.name.split(',')[0] : family, items, strict: main.sans };
+  }
+
+  /** The lines of a set: see buildSet. */
+  _set({ set, color, plies = SET.length }) {
+    const prefs = this.data.prefs[color];
+    const key = [set, color, plies, JSON.stringify(prefs)].join('|');
+    this.sets ||= new Map();
+    if (!this.sets.has(key)) {
+      const m = this._members(set);
+      this.sets.set(key, m ? buildSet(this.tree, m.items, color, { max: SET.most, plies, strict: m.strict, prefs: this._prefsByPosition(prefs), keyOf: (i) => i }) : { lines: [], cover: 0, members: [] });
+    }
+    return this.sets.get(key);
+  }
+
+  /** The moves a course starts from. */
+  _root(c) {
+    if (!c.set) return c.root ? c.root.split(' ') : [];
+    return this._members(c.set)?.strict || [];
+  }
+
   _lines(course, size = course.size) {
+    if (course.set) return this._set(course).lines.slice(0, size);
     const root = course.root ? course.root.split(' ') : [];
     const prefs = this.data.prefs[course.color];
     const plies = course.plies || LENGTH;
@@ -169,11 +210,16 @@ export class Openings {
     return out;
   }
 
+  /** The side an opening is chosen by. */
+  _side(o) {
+    return (INFO.get(o.name) || infoFor(o.name))?.side || (o.sans.length % 2 ? 'w' : 'b');
+  }
+
   /** One opening in a list. label: its name within the folder it is shown in. */
   _row(o, label = o.name) {
     const path = this.tree.walk(o.sans);
     const node = this.tree.node(path.at(-1));
-    const side = (INFO.get(o.name) || infoFor(o.name))?.side || (o.sans.length % 2 ? 'w' : 'b');
+    const side = this._side(o);
     const score = scoreOf(node, side);
     const about = [o.eco, node.n ? `${pct(node.n / this.tree.node(0).n)} of games` : 'rare', score == null ? '' : `${colorName(side)} scores ${Math.round(score)}%`, inWords(node.cp)].filter(Boolean).join(' · ');
     const c = `data-line="${esc(o.sans.join(' '))}" data-name="${esc(o.name)}" data-color="${side}"`;
@@ -188,20 +234,50 @@ export class Openings {
 
   /** key: "family" or "family|branch". A search only shows what it found. */
   _folderHtml(key) {
+    if (key === '*bundles') return this._bundles().map((b) => this._bundleRow(b)).join('');
     const [family, branch] = key.split('|');
     const f = this.shown.get(family);
     const short = (o) => (o.name.startsWith(`${family}: `) ? o.name.slice(family.length + 2) : o.name);
     if (branch) {
       const { items } = f.branches.find((b) => b.name === branch);
-      return items.map((o) => this._row(o, short(o))).join('');
+      return this._wholeHtml(key, items[0]) + items.map((o) => this._row(o, short(o))).join('');
     }
     const sys = SYSTEMS[family];
+    const all = branch ? '' : this._wholeHtml(key, f.main);
     const whole = sys
       ? `<div class="folder-top"><span>One course for the whole system, whatever ${colorName(other(sys.color))} plays.</span><button class="btn small primary" data-do="system" data-name="${esc(family)}">Learn it all as ${colorName(sys.color)}</button></div>`
       : '';
     const top = f.items.filter((o) => !branchOf(o.name));
     const rest = f.branches.map((b) => (b.items.length > 1 ? this._folder(`${family}|${b.name}`, b.name.replace(`${family}: `, ''), b.items.length) : this._row(b.items[0], short(b.items[0]))));
-    return whole + top.map((o) => this._row(o)).join('') + rest.join('');
+    return whole + all + top.map((o) => this._row(o)).join('') + rest.join('');
+  }
+
+  /** On top of a folder: learn everything in it. */
+  _wholeHtml(key, main) {
+    const set = `folder:${key}`;
+    const side = this._side(main);
+    const { members, cover } = this._set({ set, color: side });
+    if (members.length < 2) return '';
+    return `<div class="folder-top"><span><b>Learn the whole folder</b><br><span class="small">${members.length} variations people really play, covered by ${cover} line${cover === 1 ? '' : 's'}</span></span><span class="folder-acts">${this._setBtn(set, side, 'primary')}${this._setBtn(set, other(side))}</span></div>`;
+  }
+
+  _setBtn(set, color, cls = '') {
+    const has = this.data.courses.some((c) => c.set === set && c.color === color);
+    return `<button class="btn small ${cls}" data-do="set" data-set="${esc(set)}" data-color="${color}">${has ? 'Continue' : 'Learn'} as ${colorName(color)}</button>`;
+  }
+
+  /** The bundles that fit the search. */
+  _bundles() {
+    const words = plain($('#openings-search').value.trim()).split(/\s+/).filter(Boolean);
+    return BUNDLES.filter((b) => words.every((w) => plain(`${b.name} ${b.members.join(' ')}`).includes(w)));
+  }
+
+  _bundleRow(b) {
+    // "Classical Variation" says nothing by itself, unless they are all variations of one opening
+    const one = new Set(b.members.map((m) => m.split(':')[0])).size === 1;
+    const short = (m) => (one || !/Variation$/.test(m) ? m.replace(/^.*: /, '') : m);
+    const set = `bundle:${b.id}`;
+    return `<div class="lib-item bundle"><span><b>${esc(b.name)}</b><span class="small">${esc(b.about)}</span><span class="muted small">${esc(b.members.map(short).join(' · '))}</span></span><span class="lib-acts">${this._setBtn(set, b.color, 'primary')}</span></div>`;
   }
 
   _coursesHtml() {
@@ -211,13 +287,18 @@ export class Openings {
     const due = state.reduce((n, p) => n + p.due, 0);
     const list = courses.map((c, i) => {
       const p = state[i];
-      const lengths = Object.entries(LENGTHS).map(([v, l]) => `<option value="${v}"${+v === (c.plies || LENGTH) ? ' selected' : ''}>${l}</option>`).join('');
-      return `<div class="lib-item"><button class="lib-open" data-do="continue" data-i="${i}">${this.app.miniBoard(c.root ? movesOf(c.root.split(' ')).at(-1).after : START, c.color)}<span><b>${esc(c.name)}</b><span class="small">as ${colorName(c.color)}</span>
+      const lengths = Object.entries(LENGTHS).map(([v, l]) => `<option value="${v}"${+v === (c.plies || (c.set ? SET.length : LENGTH)) ? ' selected' : ''}>${l}</option>`).join('');
+      return `<div class="lib-item"><button class="lib-open" data-do="continue" data-i="${i}">${this.app.miniBoard(movesOf(this._root(c)).at(-1)?.after || START, c.color)}<span><b>${esc(titleOf(c))}</b><span class="small">as ${colorName(c.color)}${c.set ? ` · ${this._set(c).members.length} openings` : ''}</span>
         <span class="course-bar" role="img" aria-label="${p.learned} of ${p.total} lines learned"><i style="width:${p.total ? (100 * p.learned) / p.total : 0}%"></i></span>
         <span class="muted small">${p.learned} of ${p.total} lines learned${p.due ? ` · <b>${p.due} due now</b>` : p.learned ? ` · next review ${when(p.next)}` : ''}</span></span></button>
         <span class="lib-acts"><button class="btn small primary" data-do="continue" data-i="${i}">${p.due ? 'Review' : p.learned < p.total ? 'Learn' : 'Practise'}</button><select class="small" data-length="${i}" aria-label="How long the lines are">${lengths}</select><button class="btn small" data-do="drop" data-i="${i}">Remove</button></span></div>`;
     });
     return `<div class="row between"><h3>What you are learning</h3>${due ? `<button class="btn small primary" data-do="review">Review all that is due (${due})</button>` : ''}</div>${list.join('')}`;
+  }
+
+  _bundleFolder(open) {
+    const n = this._bundles().length;
+    return `<details class="folder" data-folder="*bundles"${open ? ' open' : ''}><summary><b>Bundles</b> <span class="muted small">${n} set${n === 1 ? '' : 's'} of openings that share ideas</span></summary><div class="folder-in">${open ? this._folderHtml('*bundles') : ''}</div></details>`;
   }
 
   _renderDialog() {
@@ -232,9 +313,11 @@ export class Openings {
     if (q) {
       const found = kinds.flatMap((k) => k.families).sort((a, b) => b.n - a.n);
       // few folders: show what is in them straight away
-      html = found.map((f, i) => folder(f, i < 2 || found.length < 4)).join('') || '<p class="muted">No opening with that name.</p>';
+      const bundles = this._bundles().length ? this._bundleFolder(open.has('*bundles') || !found.length) : '';
+      html = found.map((f, i) => folder(f, i < 2 || found.length < 4)).join('') + bundles || '<p class="muted">No opening with that name.</p>';
+      if (found.length > 3) html = bundles + found.map((f, i) => folder(f, i < 2)).join('');
     } else {
-      html = `${this._coursesHtml()}<div class="row between"><h3>All openings</h3><button class="btn small" data-do="explore" data-line="" data-name="" data-color="w">Explore from the first move</button></div>`;
+      html = `${this._coursesHtml()}<h3>Train similar openings together</h3>${this._bundleFolder(open.has('*bundles'))}<div class="row between"><h3>All openings</h3><button class="btn small" data-do="explore" data-line="" data-name="" data-color="w">Explore from the first move</button></div>`;
       html += kinds.map((k) => `<h4>${k.kind}</h4>${k.families.map((f) => folder(f, open.has(f.name))).join('')}`).join('');
     }
     el.innerHTML = html;
@@ -266,13 +349,14 @@ export class Openings {
     $('#openings-list').addEventListener('click', (e) => {
       const b = e.target.closest('[data-do]');
       if (!b) return;
-      const { line, name, color, i } = b.dataset;
+      const { line, name, color, i, set } = b.dataset;
       const act = b.dataset.do;
       if (act === 'drop') return this._drop(+i);
       if (!this.app.mayLeave()) return;
       dlg.close();
       if (act === 'explore') this.explore(line ? line.split(' ') : [], color);
       else if (act === 'learn') this.learn(name, line, color);
+      else if (act === 'set') this.learnSet(set, color);
       else if (act === 'system') this.learn(name, SYSTEMS[name].root, SYSTEMS[name].color, SYSTEMS[name].system);
       else if (act === 'continue') this._startCourse(this.data.courses[+i]);
       else this._reviewAll();
@@ -283,7 +367,7 @@ export class Openings {
     const { courses, cards } = this.data;
     const c = courses[i];
     const mine = this._lines(c).map((l) => cardKey(c.color, l.sans));
-    if (mine.some((k) => cards[k]) && !confirm(`Remove “${c.name}” and forget what you have learned in it?`)) return;
+    if (mine.some((k) => cards[k]) && !confirm(`Remove “${titleOf(c)}” and forget what you have learned in it?`)) return;
     courses.splice(i, 1);
     const kept = new Set(courses.flatMap((x) => this._lines(x).map((l) => cardKey(x.color, l.sans))));
     for (const k of mine) if (!kept.has(k)) delete cards[k];
@@ -374,10 +458,25 @@ export class Openings {
 
   learn(name, root, color, system) {
     const { courses } = this.data;
-    let c = courses.find((x) => x.root === root && x.color === color && !x.system === !system);
+    let c = courses.find((x) => !x.set && x.root === root && x.color === color && !x.system === !system);
     if (!c) {
       c = { name, color, root, size: STEP, plies: LENGTH, ...(system && { system }) };
       if (!this._lines(c).length) return this.app.toast('Too few games in this one to learn from. Try Explore instead.');
+      courses.push(c);
+      this._sync();
+    }
+    this._startCourse(c);
+  }
+
+  /** A whole folder or a bundle. It starts with a line for every opening in it, and can go deeper later. */
+  learnSet(set, color) {
+    const { courses } = this.data;
+    let c = courses.find((x) => x.set === set && x.color === color);
+    if (!c) {
+      c = { name: this._members(set).name, color, set, plies: SET.length };
+      const { lines, cover } = this._set(c);
+      if (!lines.length) return this.app.toast('Too few games in these to learn from.');
+      c.size = Math.max(cover, Math.min(SET.start, lines.length));
       courses.push(c);
       this._sync();
     }
@@ -416,14 +515,15 @@ export class Openings {
     this.app.show({ headers: { Event: 'Opening' }, moves: [], fens: [START], clocks: null, tc: null }, this.course.color);
     this.mode = 'learn';
     this.phase = 'rest';
-    for (const m of movesOf(this.course.root ? this.course.root.split(' ') : [])) this._push(m);
+    this.line = null;
+    for (const m of movesOf(this._root(this.course))) this._push(m);
     this._render();
   }
 
   /** why: new (shown first, then asked), recall (straight after being shown), due, again, extra */
   _begin(line, why) {
     const { cards } = this.data;
-    const { color, root } = this.course;
+    const { color, set } = this.course;
     this.app.show({ headers: { Event: 'Opening' }, moves: [], fens: [START], clocks: null, tc: null }, color);
     this.mode = 'learn';
     this.line = line;
@@ -432,7 +532,8 @@ export class Openings {
     this.result = null;
     // don't ask for moves over and over that every line shares
     const known = Object.entries(cards).filter(([k, c]) => c.level > 0 && k[0] === color && k !== cardKey(color, line.sans)).map(([k]) => k.slice(2).split(' '));
-    const base = root ? root.split(' ') : [];
+    // in a bundle there is no common start, but the first moves needn't be asked every time either
+    const base = set?.startsWith('bundle:') ? line.sans.slice(0, 2) : this._root(this.course);
     const same = (l) => {
       const i = line.sans.findIndex((x, j) => x !== l[j]);
       return i < 0 ? line.sans.length : i;
@@ -480,7 +581,7 @@ export class Openings {
     const at = this._here();
     const known = at.at != null && this.tree.moves(at.at).find((x) => x.san === m.san);
     if (known && this.tree.known(known) && this.tree.loss(at.at, known, m.color) <= SOUND) {
-      this.wrong = { move: m, alt: true, text: `${m.san} is a good move too (${pct(known.share)} of games). This course goes another way.` };
+      this.wrong = { move: m, alt: true, fixed: i < (this.line.root?.length || 0), text: `${m.san} is a good move too (${pct(known.share)} of games). ${this.line.root ? `This line, the ${this.line.name}, goes another way.` : 'This course goes another way.'}` };
       return this._render();
     }
     const before = this.clean;
@@ -592,7 +693,7 @@ export class Openings {
       again: () => this._begin(this.line, this.phase === 'shown' ? 'new' : 'extra'),
       look: () => this.explore(here.sans, this.course.color),
       more: () => {
-        this.course.size += STEP;
+        this.course.size += this.course.set ? SET.step : STEP;
         this._sync();
         this.next();
       },
@@ -613,6 +714,13 @@ export class Openings {
       b.addEventListener('click', () => {
         const m = new Chess(here.fen).move(b.dataset.san);
         this.userMove({ from: m.from, to: m.to, promotion: m.promotion });
+      })
+    );
+    el.querySelectorAll('[data-setline]').forEach((b) =>
+      b.addEventListener('click', () => {
+        const line = this._lines(this.course)[+b.dataset.setline];
+        const card = this.data.cards[cardKey(this.course.color, line.sans)];
+        this._begin(line, !card ? 'new' : card.due <= Date.now() ? 'due' : 'extra');
       })
     );
     el.querySelectorAll('[data-star]').forEach((b) =>
@@ -815,18 +923,37 @@ export class Openings {
       <div class="coach-btns">${learnable ? btn('learn-w', 'Learn as White', 'primary') + btn('learn-b', 'Learn as Black', 'primary') : ''}${btn('bot', 'Play it against the bot')}${btn('list', 'All openings')}</div>`;
   }
 
+  /** Every opening in a set with how far the player is; press one to train it now. */
+  _setHtml(course, lines) {
+    const byName = new Map();
+    lines.forEach((l, i) => byName.set(l.name, [...(byName.get(l.name) || []), i]));
+    const learned = (i) => this.data.cards[cardKey(course.color, lines[i].sans)]?.level > 0;
+    const about = course.set.startsWith('bundle:') ? `<p>${esc(this._members(course.set)?.about)}</p>` : '';
+    return `${about}<div class="set-list">${[...byName].map(([name, list]) => {
+      const done = list.filter(learned).length;
+      const next = list.find((i) => !learned(i)) ?? list[0];
+      const short = name.startsWith(`${course.name}: `) ? name.slice(course.name.length + 2) : name;
+      return `<button class="${done === list.length ? 'done' : ''}" data-setline="${next}" title="Train this one now"><span>${done === list.length ? '✓' : done ? '◐' : '○'}</span>${esc(short)}${list.length > 1 ? ` <span class="muted small">${done} of ${list.length}</span>` : ''}</button>`;
+    }).join('')}</div>`;
+  }
+
   _learnHtml() {
     const { course, phase } = this;
     const { game, ply } = this.app.state;
     const lines = this._lines(course);
     const p = progress(lines, this.data.cards, course.color);
-    const more = this._lines(course, MOST).length - lines.length;
-    const head = `<div class="coach-head"><b>${esc(course.name)}</b><span class="muted small">as ${colorName(course.color)} · ${p.learned} of ${p.total} lines learned${p.due ? ` · ${p.due} due` : ''}</span></div>`;
+    const more = this._lines(course, course.set ? SET.most : MOST).length - lines.length;
+    const step = course.set ? SET.step : STEP;
+    // in a set, what is said is about the opening of this line
+    const topic = this.line?.name || course.name;
+    const about = course.set ? this.line && { root: this.line.root.join(' '), color: course.color, plies: course.plies } : course;
+    const members = course.set ? this._section('set', `Openings in this set`, this._setHtml(course, lines)) : '';
+    const head = `<div class="coach-head"><b>${esc(titleOf(course))}</b><span class="muted small">as ${colorName(course.color)} · ${p.learned} of ${p.total} lines learned${p.due ? ` · ${p.due} due` : ''}</span></div>`;
     const wrap = (body, buttons) => `${head}<div class="bubble" aria-live="polite">${body}</div><div class="coach-btns">${buttons}${btn('list', 'All openings')}</div>`;
     if (phase === 'rest')
       return wrap(
-        `<p class="over">That’s all for now</p><p>${p.learned === p.total ? 'You know every line in this course.' : ''} The next review is ${when(p.next)}. Coming back then, just as a line starts to fade, is what makes it stick.</p>${this._infoHtml(course.name, { sans: course.root ? course.root.split(' ') : [], color: course.color, course })}`,
-        (more ? btn('more', `Add ${Math.min(more, STEP)} more lines`, 'primary') : '') + btn('extra', 'Practise anyway') + btn('look', 'Explore')
+        `<p class="over">That’s all for now</p><p>${p.learned === p.total ? 'You know every line in this course.' : ''} The next review is ${when(p.next)}. Coming back then, just as a line starts to fade, is what makes it stick.</p>${members}${this._infoHtml(course.name, course.set ? {} : { sans: this._root(course), color: course.color, course })}`,
+        (more ? btn('more', `Add ${Math.min(more, step)} ${course.set ? 'deeper' : 'more'} lines`, 'primary') : '') + btn('extra', 'Practise anyway') + btn('look', 'Explore')
       );
     const total = this.line.sans.length;
     if (phase === 'done' || phase === 'shown') {
@@ -835,10 +962,10 @@ export class Openings {
       const score = scoreOf(node, course.color);
       const plan = planFor(game.fens[total], course.color, 2);
       const sum = `<p>${esc(lineText(this.line.sans))}</p><p class="muted small">${esc(this._nameAt(total))}${this._nameAt(total) ? '. ' : ''}The position is ${inWords(node.cp)} (${formatEval(evOf(node.cp))})${score == null ? '' : `, and ${colorName(course.color)} scores ${Math.round(score)}% from here`}.</p>${plan.length ? `<p class="tip"><b>What next:</b> ${esc(plan.join('; '))}.</p>` : ''}`;
-      const names = [this._nameAt(total), course.name];
+      const names = [this._nameAt(total), topic];
       const own = game.moves.slice(0, total).map((m, i) => [m, i]).filter(([m]) => m.color === course.color);
       const story = `<ul>${own.map(([m, i]) => [m, this._why(m, game.moves[i - 1], [this._nameAt(i + 1), ...names], course.color)]).filter(([, w]) => w).map(([m, w]) => `<li><b>${esc(formatLine(m.before, [m]))}</b> ${esc(w)}.</li>`).join('')}</ul>`;
-      const extra = this._section('story', 'Why these moves', story) + this._infoHtml(this._nameAt(total) || course.name, { sans: this.line.sans, fen: game.fens[total], color: course.color, course });
+      const extra = this._section('story', 'Why these moves', story) + members + this._infoHtml(this._nameAt(total) || topic, { sans: this.line.sans, fen: game.fens[total], color: course.color, course: about });
       if (phase === 'shown') return wrap(`<p class="over">Now from memory</p>${sum}${extra}`, btn('recall', 'Try it', 'primary') + btn('again', 'Show me again') + (here ? btn('look', 'Explore') : ''));
       const r = this.result;
       return wrap(
@@ -849,26 +976,26 @@ export class Openings {
     if (ply < game.moves.length) return wrap('<p>Looking back. Press → to return to the line.</p>', '');
     const i = game.moves.length;
     const last = game.moves[i - 1];
-    let body = '';
+    let body = this.line.root ? `<p class="set-line">This line: <b>${esc(this.line.name)}</b></p>` : '';
     if (this.why === 'recall' && i <= this.skip + 1) body += '<p class="muted small">The same line, now without the arrows.</p>';
     if (last && last.color !== course.color) {
       const from = this.tree.walk(this.line.sans.slice(0, i - 1)).at(-1);
       const m = this.tree.moves(from).find((x) => x.san === last.san);
       const name = this._nameAt(i).replace(/ \(.*/, '');
-      const theirs = this._why(last, game.moves[i - 2], [name, course.name], course.color);
+      const theirs = this._why(last, game.moves[i - 2], [name, topic], course.color);
       const isNew = name && name !== this._nameAt(i - 1).replace(/ \(.*/, '');
       body += `<p>${colorName(last.color)} plays <b>${esc(last.san)}</b>${m ? ` (${pct(m.share)} of games)` : ''}${isNew ? `: the ${esc(name)}` : ''}.${theirs ? ` It ${esc(theirs)}.` : ''}</p>`;
     }
     if (phase === 'ask') {
       const want = new Chess(game.fens[i]).move(this.line.sans[i]);
       if (this._shown) {
-        const idea = this._why(want, last, [this._nameAt(i), course.name, this._nameAt(this.line.sans.length)], course.color);
+        const idea = this._why(want, last, [this._nameAt(i), topic, this._nameAt(this.line.sans.length)], course.color);
         const threat = this._threat(game.fens[i]);
         body += `<p><b>The situation:</b> ${esc(goalNow(game.fens[i], want, last))}${threat ? ` ${esc(threat)}` : ''}</p>
           <p class="tip"><b>${this.why === 'new' ? 'Play' : 'The move is'} ${esc(want.san)}.</b>${idea ? ` It ${esc(idea)}.` : ''}</p>`;
       } else body += `<p><b>What is your move?</b></p><p class="muted">${esc(goalNow(game.fens[i], null, last))}</p>`;
       if (this.wrong)
-        body += `<p class="${this.wrong.alt || this.wrong.fine ? 'tip' : 'threat'}">${this.wrong.text ? esc(this.wrong.text) : `<b>Not ${esc(this.wrong.move.san)}.</b> <span class="spinner"></span>`}${this.wrong.alt ? ` ${btn('prefer', `Learn ${esc(this.wrong.move.san)} instead`, 'small')}` : this.wrong.text ? ' Try again.' : ''}</p>`;
+        body += `<p class="${this.wrong.alt || this.wrong.fine ? 'tip' : 'threat'}">${this.wrong.text ? esc(this.wrong.text) : `<b>Not ${esc(this.wrong.move.san)}.</b> <span class="spinner"></span>`}${this.wrong.alt && !this.wrong.fixed ? ` ${btn('prefer', `Learn ${esc(this.wrong.move.san)} instead`, 'small')}` : this.wrong.text ? ' Try again.' : ''}</p>`; // a move that makes the opening what it is can't be swapped
     }
     const label = { new: 'New line', recall: 'From memory', due: 'Review', again: 'Once more', extra: 'Practice' }[this.why];
     body += `<p class="muted small">${label} · move ${Math.floor(i / 2) + 1} of ${Math.ceil(total / 2)}</p>`;

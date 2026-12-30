@@ -457,6 +457,14 @@ body:not(.playing) .play-only { display: none; }
 .folder-in { display: flex; flex-direction: column; gap: 6px; padding: 4px 8px 8px 16px; }
 .folder .folder { background: none; }
 .folder-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px; border-radius: 8px; background: #2c3b46; }
+.folder-acts { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.lib-item.bundle > span:first-child { flex: 1; display: flex; flex-direction: column; gap: 3px; padding: 2px 4px; }
+.set-line { color: var(--muted); }
+.set-line b { color: var(--text); }
+.set-list { display: flex; flex-direction: column; max-height: 260px; overflow: auto; margin-top: 6px; }
+.set-list button { display: flex; gap: 8px; align-items: baseline; text-align: left; background: none; border: 0; border-radius: 4px; color: var(--text); font: inherit; font-size: 13px; padding: 4px 6px; cursor: pointer; }
+.set-list button:hover { background: var(--panel-2); }
+.set-list .done > span:first-child { color: #81b64c; }
 .lib-acts select { padding: 3px 4px; font-size: 12px; max-width: 130px; }
 .op-info h4 { margin: 10px 0 2px; }
 .op-info ul { margin: 4px 0; padding-left: 18px; }

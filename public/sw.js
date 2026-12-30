@@ -23,6 +23,7 @@ const APP_FILES = [
   'js/analyzer.js',
   'js/board.js',
   'js/bot.js',
+  'js/bundles.js',
   'js/chessutil.js',
   'js/clocks.js',
   'js/engine.js',

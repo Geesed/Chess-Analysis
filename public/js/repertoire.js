@@ -121,6 +121,52 @@ export function buildLines(tree, root, color, { max = 60, plies = 24, prefs = {}
 }
 
 /**
+ * One course out of many openings. members: [{ name, sans }]. The first round gives every opening a line of its own,
+ * unless a line of another already goes through it; later rounds go deeper. Most played openings first.
+ * strict: how far the main opening goes (sans), after which the learner's own moves have to be reasonable; without it all are taken.
+ * Returns { lines: [{ sans, reach, root (sans), name }], cover: how many lines the first round took, members: the openings used }.
+ */
+export function buildSet(tree, members, color, { max = 200, each = 8, plies = 16, strict, ...opts } = {}) {
+  const seen = new Set();
+  const used = [];
+  for (const { name, sans } of members) {
+    const path = tree.walk(sans);
+    const at = path.at(-1);
+    if (path.length <= sans.length || seen.has(at) || tree.node(at).n < FEW) continue;
+    seen.add(at);
+    const own = strict ? sans.map((san, i) => ({ san, i })).filter(({ i }) => i >= strict.length && (i % 2 ? 'b' : 'w') === color) : [];
+    if (own.some(({ san, i }) => tree.loss(path[i], tree.moves(path[i]).find((m) => m.san === san), color) > 3 * SOUND)) continue;
+    used.push({ name, sans, at, n: tree.node(at).n });
+  }
+  used.sort((a, b) => b.n - a.n || a.sans.length - b.sans.length);
+  const lines = [];
+  const taken = []; // their moves as text, each ending in a space, to spot a line inside another
+  const passed = new Set(); // positions the lines go through
+  const text = (sans) => `${sans.join(' ')} `;
+  const take = (u) => {
+    u.own ||= buildLines(tree, u.sans, color, { max: each, plies, ...opts }).filter((l) => l.sans.length >= u.sans.length);
+    while (u.own.length) {
+      const l = u.own.shift();
+      const t = text(l.sans);
+      if (taken.some((x) => x.startsWith(t))) continue;
+      taken.push(t);
+      for (const i of tree.walk(l.sans)) passed.add(i);
+      lines.push({ ...l, root: u.sans, name: u.name });
+      return true;
+    }
+    return false;
+  };
+  for (const u of used) if (lines.length < max && !passed.has(u.at)) take(u);
+  const cover = lines.length;
+  for (let more = true; more; ) {
+    more = false;
+    for (const u of used) if (lines.length < max && take(u)) more = true;
+  }
+  // some are named after a move of the other side to which there is no known answer: nothing to learn there
+  return { lines, cover, members: used.filter((u) => passed.has(u.at)).map(({ name, sans, at }) => ({ name, sans, at })) };
+}
+
+/**
  * Where an opening goes wrong in practice, read from the games. lines: from buildLines, most likely first.
  * mine:   mistakes players make on the learner's side: [{ sans (before it), san, share, loss, better }]
  * theirs: mistakes of the other side, better being the learner's best answer

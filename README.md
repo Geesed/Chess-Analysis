@@ -109,6 +109,9 @@ Press **Openings**. About 3,200 named openings are sorted into folders by kind o
 - **Explore** shows the moves played in each position: how often, how they score, the evaluation and the name. Play any move on the board; one that isn't in the database gets checked by the engine.
 - **Learn** builds a course: one sound answer for you against each reply you are likely to meet, most common first. Before each new move you read what the situation asks for, then the move and what it does, then you play the line from memory. Lines you know come back after 1, 3, 7, 16, 35 and 90 days; a slip starts a line over. The number on the button is how many are due.
 - Lines run to 8, 12 or 18 moves: choose per course in the Openings window. Longer lines build on what you already know. A line stops earlier where too few games go on.
+- **Learn the whole folder**, on top of every folder, makes one course of all the variations in it that people really play, for either side. It starts with a line for each and can go deeper afterwards. Variations in which your own side has already gone clearly wrong are left out.
+- **Bundles** do the same for openings that belong together, such as the Anti-Sicilians, gambits for White or defenses with …Bg7. They are listed in `bundles.js`.
+- In these courses the variation being trained is named above each line, and **Openings in this set** shows how far you are with each; press one to train it now. Progress is shared with the ordinary courses.
 - The London folder has one course for the whole system, whatever Black plays.
 - **After the opening: plans and pawn breaks** and **Weak points and what to look out for** open under each position and finished line. The general advice for 39 main openings is written by hand (`openingguide.js`). The breaks and weak points of the position on the board are worked out from it, and the common mistakes and hardest replies come from the games.
 - ★ marks the move courses teach. Press ☆ next to another move to learn that one instead.
@@ -158,6 +161,7 @@ From 1320 up, the bot uses Stockfish's own strength limiter. Stockfish can't go 
 | `public/js/movetree.js`, `explorer.js` | The explore board: moves with branches, and the screen |
 | `public/js/repertoire.js`, `openings.js` | Openings: the move tree and which lines to learn, and the screen |
 | `public/js/families.js` | Sorts the openings into folders |
+| `public/js/bundles.js` | Openings to train together |
 | `public/js/openinginfo.js`, `openingguide.js` | What each opening is about, its plans, problems and typical moves |
 | `public/js/midgame.js` | Finds pawn breaks and how to support them, and what a side should be working on |
 | `public/js/voice.js` | Picks a decent system voice and reads comments out loud |

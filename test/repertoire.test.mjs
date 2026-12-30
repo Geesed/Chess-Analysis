@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { Chess } from 'chess.js';
-const { Tree, buildLines, cardKey, grade, pickNext, progress, scoreOf, trouble } = await import('../public/js/repertoire.js');
+const { Tree, buildLines, buildSet, cardKey, grade, pickNext, progress, scoreOf, trouble } = await import('../public/js/repertoire.js');
 const { INFO, SYSTEMS, guideFor } = await import('../public/js/openinginfo.js');
 const { GUIDE } = await import('../public/js/openingguide.js');
 const { familyOf, folders } = await import('../public/js/families.js');
@@ -201,4 +201,36 @@ test('a written reason is only given where it is true', () => {
   assert.ok(holds('e4 c5 Nf3 Nc6 d4 cxd4 Nxd4 e5', 'hits the d4 knight and gains space'));
   assert.ok(!holds('e4 c5 Nf3 Nc6 Bb5 g6 O-O Bg7 c3 e5', 'hits the d4 knight and gains space'));
   assert.ok(holds('d4 d5 c4 dxc4 e3', 'attacks the c4 pawn')); // through the bishop it frees
+});
+
+const listed = names.map(([eco, name, moves]) => ({ eco, name, sans: moves.split(' '), n: tree.node(tree.walk(moves.split(' ')).at(-1)).n }));
+
+test('a whole folder: every opening played gets a line, none inside another', () => {
+  const families = folders(listed).flatMap((k) => k.families);
+  for (const [name, color] of [['French Defense', 'b'], ['Sicilian Defense', 'b'], ['Italian Game', 'w'], ['London System', 'w']]) {
+    const f = families.find((x) => x.name === name);
+    const { lines, cover, members } = buildSet(tree, f.items, color, { strict: f.main.sans });
+    assert.ok(members.length > 10 && cover <= members.length && cover <= lines.length, name);
+    const first = new Set(lines.slice(0, cover).flatMap((l) => tree.walk(l.sans)));
+    for (const m of members) assert.ok(first.has(m.at), `${m.name} is in the first round`);
+    const text = lines.map((l) => l.sans.join(' ') + ' ');
+    text.forEach((t, i) => assert.ok(!text.some((u, j) => i !== j && u.startsWith(t) && j < i), `${t} is in a line before it`));
+    for (const l of lines) {
+      assert.deepEqual(l.sans.slice(0, l.root.length), l.root);
+      if (l.sans.length > l.root.length) assert.notEqual(play(l.sans).turn(), color);
+    }
+  }
+});
+
+test('bundles: known openings that are really played, and lines for each', async () => {
+  const { BUNDLES } = await import('../public/js/bundles.js');
+  const families = folders(listed).flatMap((k) => k.families);
+  assert.equal(new Set(BUNDLES.map((b) => b.id)).size, BUNDLES.length);
+  for (const b of BUNDLES) {
+    const items = b.members.map((m) => families.find((f) => f.name === m)?.main || listed.find((o) => o.name === m));
+    items.forEach((o, i) => assert.ok(o, `${b.id}: ${b.members[i]}`));
+    const { lines, members } = buildSet(tree, items, b.color);
+    assert.equal(members.length, items.length, `${b.id}: ${items.filter((o) => !members.some((m) => m.name === o.name)).map((o) => o.name)}`);
+    assert.ok(lines.length >= 24, `${b.id}: ${lines.length}`);
+  }
 });
