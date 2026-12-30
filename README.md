@@ -15,7 +15,7 @@ A chess.com-style game review that runs entirely on your machine. No accounts, n
 - **Puzzles**: about 12,000 from lichess, matched to your rating, by theme, working offline
 - **Library** of annotated games and bookmarked positions
 - **Notes after each game**: which kinds of mistakes keep coming back, your weakest phase, the most costly move
-- Accuracy per player, eval bar, eval graph, best-move arrows
+- Accuracy and an estimated Elo per player (how well this game was played, given the positions), eval bar, eval graph, best-move arrows
 - Game clocks: remaining time for both players, time spent per move, and a note on rushed mistakes (from the PGN clock data chess.com and lichess include)
 - Material tracker: captured pieces and the material lead next to each player (hover for piece values)
 - **Phones and tablets**: a layout for small screens upright or on their side, moving and drawing by touch, installable, and fully offline
@@ -165,14 +165,22 @@ From 1320 up, the bot uses Stockfish's own strength limiter. Stockfish can't go 
 | `public/js/openinginfo.js`, `openingguide.js` | What each opening is about, its plans, problems and typical moves |
 | `public/js/midgame.js` | Finds pawn breaks and how to support them, and what a side should be working on |
 | `public/js/voice.js` | Picks a decent system voice and reads comments out loud |
+| `public/js/rating.js` | The estimated Elo: what it looks at in a position, and the level that fits the moves |
 | `public/js/board.js` | Board rendering and input |
 | `public/js/app.js` | UI glue: import, navigation, side lines, graph, summary |
 
 Explanations are rule-based, not AI-written, so they're instant and free. For quiet moves they compare the position at the end of the engine's line with the one the better move leads to. `npm test` runs the tests.
 
-### Why there's no "game rating"
+### How the estimated Elo works
 
-I tried estimating the Elo level each player showed in a game, from centipawn loss on contested moves. Then I tested it against 740 player-games of real chess.com rapid; `scripts/calibrate-rating.mjs` reproduces it. The trend across rating bands is real: typical loss per contested move falls from about 146 below 600 to about 25 at 2400+. A single game is too noisy to use, though. Estimates landed within ±300 of the player's real level only 48% of the time, and players from about 900 to 1500 look nearly identical. So the app doesn't show one.
+The estimate is a performance rating for one game: how well the moves were played, not a guess at who played them. It uses the position in two steps:
+
+1. A small model (`public/data/rating-model.json`, 26 KB) has learned from about 69,000 evaluated lichess games how much players of each level give away in a given kind of position. It looks at how the game stands, how many moves there are, what is hanging, how exposed the kings are, what the opponent just did and so on.
+2. The estimate is the level that would be expected to give away as much, in the positions of this game, as the player did. So a slip in a hard position costs less than the same slip in an easy one, and a better move can only raise the estimate, never lower it.
+
+Checked on 2,779 games between players the model hadn't seen: in decided games the winner gets the higher estimate 92% of the time, and the typical estimate follows real ratings (about 800 for players rated 600-800, 1540 for 1400-1600, 2450 for 2400-2600). One game says little about a player's real strength (r = 0.49), and it isn't meant to: a 1200 who plays a great game gets a high number. The engine's evaluations vary a little from run to run, so analysing a game again can move the estimate by 100 points or so.
+
+lichess games are shown on the lichess scale, everything else on the lower chess.com scale. To train the model again: `node scripts/build-rating.mjs`, then `python3 scripts/train-rating.py` (needs PyTorch, and the games `build-opening-tree.mjs` downloads).
 
 To rebuild the opening book: `node scripts/build-openings.mjs` (downloads the lichess database), then `node scripts/build-opening-tree.mjs` for the moves people play (Node 22.15+, downloads about 540 MB of games and runs Stockfish for some 30 minutes), then `node scripts/build-lines.mjs` for the list of openings.
 

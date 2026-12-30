@@ -4,6 +4,7 @@ import { Chess, pvMoves, formatLine, colorName, other, nullMove, legalMoveCount 
 import {
   CLASSES, CLASS_ORDER, BAD, evaluateMove, terminalResult, positionEval, winPct, formatEval, gameAccuracy,
 } from './analyzer.js';
+import { performance as playedLike, chesscomElo } from './rating.js';
 import { explainMove, moveDetails, positionOverview, THEMES } from './explain.js';
 import { Play, COACHES, AIDS, DEFAULT_AIDS, levelName, finishedGames, unfinishedGame } from './play.js';
 import { bookAt, bookLength, openingName } from './opening.js';
@@ -847,10 +848,12 @@ function renderSummary() {
       <div class="acc-label">Accuracy${done ? '' : '<br><span class="muted small">(so far)</span>'}</div>
       <div><div class="acc-name">${esc(h.Black || 'Black')}</div><div class="acc-val b">${acc('b')}</div></div>
     </div>
+    ${done && !play.on && !studying() ? eloHtml(h) : ''}
     <table class="counts">${rows}</table>
     ${done && !play.on && !studying() ? coachNotes() : ''}
   `;
   el.querySelectorAll('[data-goto]').forEach((b) => b.addEventListener('click', () => goto(+b.dataset.goto)));
+  el.querySelector('.elo-why')?.addEventListener('toggle', (e) => localStorage.setItem('eloWhy', e.target.open ? '1' : '0'));
   // clicking a category jumps to the next move of that type
   el.querySelectorAll('.crow').forEach((tr) =>
     tr.addEventListener('click', () => {
@@ -862,6 +865,44 @@ function renderSummary() {
       }
     })
   );
+}
+
+/** The level each side played at, and the moves that decided it. */
+function eloHtml(h) {
+  if (!state.ratingModel) return '';
+  const { game, results } = state;
+  const { moves, fens } = game;
+  // worked out once per analysis: this runs again on every change of screen
+  if (state.level?.records !== state.records || state.level.of !== moves.length) {
+    state.level = {
+      records: state.records,
+      of: moves.length,
+      ...playedLike(state.ratingModel, moves, fens.map((f, i) => positionEval(results[i], f)), { control: game.headers.TimeControl, legal: (k) => legalMoveCount(fens[k]) }),
+    };
+  }
+  const level = state.level;
+  if (!level.w && !level.b) return '';
+  const lichess = /lichess\.org/.test(`${game.headers.Site} ${game.headers.Link}`);
+  const show = (c) => (level[c] ? String(Math.round((lichess ? level[c].elo : chesscomElo(level[c].elo)) / 10) * 10) : '–');
+  const label = (k) => `${fens[k].split(' ')[5]}${moves[k].color === 'w' ? '.' : '…'} ${moves[k].san}`;
+  const links = (list) => list.map((m) => `<button class="mlink" data-goto="${m.k + 1}">${esc(label(m.k))}</button>`).join(' ');
+  const why = (c) => {
+    if (!level[c]) return '';
+    const by = level[c].moves.slice().sort((a, b) => b.by - a.by);
+    const up = by.filter((m) => m.by >= 10).slice(0, 4);
+    const down = by.filter((m) => m.by <= -10).slice(-4).reverse();
+    const rows = [up.length ? `<li>Raised it most: ${links(up)}</li>` : '', down.length ? `<li>Lowered it most: ${links(down)}</li>` : ''].join('');
+    return rows ? `<h3>${esc(h[c === 'w' ? 'White' : 'Black'] || colorName(c))}</h3><ul class="notes">${rows}</ul>` : '';
+  };
+  return `<div class="acc elo">
+      <div class="acc-val w">${show('w')}</div>
+      <div class="acc-label">Estimated Elo</div>
+      <div class="acc-val b">${show('b')}</div>
+    </div>
+    <details class="elo-why"${localStorage.getItem('eloWhy') === '1' ? ' open' : ''}><summary>What decided the Elo</summary>
+      <p class="muted small">How well this game was played, not the player's real rating. Each move is compared with what players of every level do in positions like it, so a slip in a hard position costs less than the same slip in an easy one. On the ${lichess ? 'lichess' : 'chess.com'} scale.${level.w && level.b ? '' : ' A dash means too few moves to say.'}</p>
+      ${why('w')}${why('b')}
+    </details>`;
 }
 
 /** What a coach would say after the game: recurring kinds of mistakes, weakest phase, turning point. */
@@ -1298,6 +1339,11 @@ async function main() {
     state.book = await (await fetch('data/openings.json')).json();
   } catch (e) {
     console.warn('Opening book not available', e);
+  }
+  try {
+    state.ratingModel = await (await fetch('data/rating-model.json')).json();
+  } catch (e) {
+    console.warn('No Elo estimates', e);
   }
   try {
     await engine.init();

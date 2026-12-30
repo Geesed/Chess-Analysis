@@ -216,6 +216,12 @@ body[data-board="purple"] { --light: #efeff5; --dark: #8877b7; --last-light: #e6
 .acc-val.w { background: #f1f1f1; color: #222; }
 .acc-val.b { background: #111; color: #eee; border: 1px solid #555; }
 .acc-label { color: var(--muted); padding-bottom: 8px; }
+.acc, .elo { grid-template-columns: minmax(0, 1fr) 96px minmax(0, 1fr); }
+.elo { margin-bottom: 4px; }
+.elo .acc-val { margin-top: 0; }
+.elo-why { margin-bottom: 10px; }
+.elo-why > summary { cursor: pointer; color: var(--muted); text-align: center; }
+.elo-why p { margin: 6px 0; }
 .counts { width: 100%; border-collapse: collapse; }
 .counts td { padding: 3px 6px; }
 .crow { cursor: pointer; }
