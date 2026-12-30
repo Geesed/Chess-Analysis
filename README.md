@@ -55,7 +55,7 @@ Phones only allow offline apps from a secure (HTTPS) address, so the app has to 
 
 1. Open the site on the phone and add it to the home screen as above.
 2. Open it from the home screen while online, and wait for **ready offline ✓** at the bottom. That is about 20 MB.
-3. From then on it needs no internet. When a new version is out, it is fetched in the background and used the next time you start the app, or at once if you press **Update ready**.
+3. From then on it needs no internet. When a new version is out, it is fetched in the background and used the next time you start the app, or at once if you press **Update** at the top. The button turns green when one is ready; until then, pressing it looks for one right away. In the copy that runs from this folder (`npm start`) it only reloads, as that always has what is in the folder.
 
 - The buttons to step through a game are at the bottom, everything else is under ☰.
 - To draw, open the notes under the board, pick a colour, then drag for an arrow or tap a square to mark it.

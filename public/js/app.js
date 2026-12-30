@@ -17,7 +17,7 @@ import { Explorer } from './explorer.js';
 import { voices, chooseVoice, chosenVoice, setVoice, say } from './voice.js';
 import { ReportScreen } from './reportui.js';
 import { parseClocks, timeSpent as spentOnMove } from './clocks.js';
-import { setupOffline, saveForOffline } from './pwa.js';
+import { setupOffline, saveForOffline, checkForUpdate } from './pwa.js';
 import { setupMobile, showInList, isTouch } from './mobile.js';
 
 const $ = (s) => document.querySelector(s);
@@ -1235,6 +1235,45 @@ let touched = 0;
 document.addEventListener('pointerdown', () => (touched = Date.now()), true);
 const busy = () => !!report.run || state.analysing || (play.on && play.s.phase !== 'over' && Date.now() - touched < 5 * 60e3);
 
+/** Would reloading lose nothing? */
+const idle = () => !state.game && !document.querySelector('dialog[open]');
+
+/** The Update button: looks for a new version, and restarts into it once it is here. */
+const updates = {
+  restart: null, // set when a new version is ready
+  offer(restart) {
+    updates.restart = () => {
+      sessionStorage.setItem('updated', 'The app is up to date now');
+      restart();
+    };
+    const b = $('#update');
+    b.textContent = 'Update';
+    b.title = 'A new version is ready: press to restart into it';
+    b.classList.add('primary');
+  },
+  async press() {
+    if (updates.restart) return updates.restart();
+    const b = $('#update');
+    b.disabled = true;
+    b.textContent = 'Checking…';
+    const found = await checkForUpdate();
+    b.disabled = false;
+    if (typeof found === 'function') updates.offer(found);
+    if (updates.restart) {
+      if (idle()) return updates.restart();
+      return notebook.toast('The new version is ready. Press Update again to restart the app');
+    }
+    b.textContent = 'Update';
+    if (found === 'local') {
+      const text = 'This copy runs from the folder on this computer, so it always has what is in there';
+      if (!idle()) return notebook.toast(text);
+      sessionStorage.setItem('updated', text);
+      return location.reload();
+    }
+    notebook.toast({ latest: 'You already have the latest version', offline: 'No connection, so there is no way to check right now' }[found] || 'The update didn’t come through. Try again in a moment');
+  },
+};
+
 async function main() {
   setupUi();
   setupMobile({ fen: () => board.fen, busy });
@@ -1242,14 +1281,18 @@ async function main() {
     $('#engine-status').textContent = text;
     $('#install-status').textContent = short;
   };
+  $('#update').hidden = !('serviceWorker' in navigator);
+  $('#update').addEventListener('click', updates.press);
+  const news = sessionStorage.getItem('updated');
+  if (news) {
+    sessionStorage.removeItem('updated');
+    notebook.toast(news);
+  }
   board.set(new Chess().fen());
   status('Loading engine…');
   await setupOffline({
-    idle: () => !state.game && !document.querySelector('dialog[open]'),
-    offer: (restart) => {
-      $('#update').hidden = false;
-      $('#update').onclick = restart;
-    },
+    idle,
+    offer: updates.offer,
   });
   try {
     state.book = await (await fetch('data/openings.json')).json();

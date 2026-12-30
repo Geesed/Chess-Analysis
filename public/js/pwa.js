@@ -48,6 +48,32 @@ export async function setupOffline({ idle, offer }) {
   }
 }
 
+/**
+ * Look for a new version now, and fetch it if there is one.
+ * Returns a function that restarts into the new version, or 'latest', 'local' (served from a folder on this computer, so
+ * reloading is all it takes), 'offline' or 'failed'.
+ */
+export async function checkForUpdate() {
+  try {
+    if (/BUILD = 'dev'/.test(await (await fetch('sw.js', { cache: 'no-store' })).text())) return 'local';
+    const reg = await navigator.serviceWorker.getRegistration();
+    if (!reg) return 'failed';
+    if (!reg.waiting && !reg.installing) await reg.update();
+    const worker = reg.installing;
+    if (worker)
+      await new Promise((done) => {
+        const look = () => ['installing', 'parsed'].includes(worker.state) || done();
+        worker.addEventListener('statechange', look);
+        look();
+      });
+    if (worker?.state === 'redundant') return 'failed'; // the download broke off
+    const { waiting } = reg;
+    return waiting ? () => switchTo(waiting) : 'latest';
+  } catch {
+    return 'offline';
+  }
+}
+
 /** Save the engine files in use, reporting progress through `status(text)`. */
 export async function saveForOffline(files, status) {
   if (!('serviceWorker' in navigator) || !('caches' in self)) return;

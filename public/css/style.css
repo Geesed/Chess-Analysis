@@ -501,7 +501,7 @@ body:not(.exploring) #free-bar { display: none; }
 
 /* ---------- touch screens ---------- */
 .touch-only, #menu-btn { display: none; }
-#update { margin-left: auto; }
+#update { margin-right: auto; }
 .nav-btns { display: contents; }
 .board, .controls, .topbar, .mv, .vmove, .eline { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .sq > :not(.badge) { pointer-events: none; }
